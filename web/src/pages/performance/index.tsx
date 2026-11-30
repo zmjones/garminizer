@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { api, type Schemas } from "@/api/client";
 import { usePageFilters } from "@/app/pageFilters";
 import { Delta, PageHeader, QueryState, Skeleton, Sparkline, StatTile } from "@/components/ui";
@@ -13,6 +13,7 @@ import {
   RaceCard,
   Vo2Card,
 } from "./Charts";
+import { PowerProgressionCard } from "./PowerProgressionCard";
 import { ageOn, firstLast, sentenceCase } from "./util";
 
 type Series = Schemas["PerformanceSeries"];
@@ -108,6 +109,7 @@ function Tiles({ s, age }: { s: Series; age: number | null }) {
 
 export default function PerformancePage() {
   const range = usePageFilters();
+  const [effSport, setEffSport] = useState<"ride" | "run">("ride");
   const meta = api.useQuery("get", "/api/meta");
   const perf = api.useQuery(
     "get",
@@ -118,7 +120,7 @@ export default function PerformancePage() {
   const eff = api.useQuery(
     "get",
     "/api/performance/efficiency",
-    { params: { query: { ...range.dates, sport: "run" } } },
+    { params: { query: { ...range.dates, sport: effSport } } },
     range.options,
   );
   const distances = api.useQuery("get", "/api/records/distances", {
@@ -155,17 +157,20 @@ export default function PerformancePage() {
           <div className="flex flex-col gap-5">
             <Tiles s={p} age={age} />
             <div className="grid gap-5 lg:grid-cols-2">
+              <PowerProgressionCard start={range.start} end={range.end} />
+              <QueryState
+                query={eff}
+                skeleton={<Skeleton height={320} className="lg:col-span-2" />}
+              >
+                {(rows) => (
+                  <EfficiencyCard data={rows} sport={effSport} onSportChange={setEffSport} />
+                )}
+              </QueryState>
               <Vo2Card data={p.vo2max} />
               <EnduranceCard data={p.endurance} />
               <RaceCard data={p.race_predictions} latest={p.latest} bests={bests} />
               <HillCard data={p.hill} />
               <FitnessAgeCard data={p.fitness_age} age={age} />
-              <QueryState
-                query={eff}
-                skeleton={<Skeleton height={320} className="lg:col-span-2" />}
-              >
-                {(rows) => <EfficiencyCard data={rows} />}
-              </QueryState>
             </div>
           </div>
         )}

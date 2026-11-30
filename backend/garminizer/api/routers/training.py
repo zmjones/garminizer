@@ -90,6 +90,17 @@ class TrainingIntensityPoint(Model):
     total_s: float
 
 
+class PowerLoadPoint(Model):
+    period_start: date
+    rides: int
+    work_kj: float
+    tss: float
+    moderate_s: float
+    heavy_s: float
+    severe_s: float
+    hrv_avg_ms: float | None
+
+
 class TrainingEffectActivity(Model):
     activity_id: int
     day: date
@@ -227,6 +238,80 @@ def training_volume(
         **params,
     )
     return [TrainingVolumePoint(**r) for r in data]
+
+
+@router.get("/power-load", response_model=list[PowerLoadPoint])
+def training_power_load(
+    session: SessionDep, rng: RangeDep, period: PeriodQuery = "week"
+) -> list[PowerLoadPoint]:
+    """Multi-channel power load per week/month: kJ work, TSS, 3-domain hours, overnight HRV."""
+    data = rows(
+        session,
+        """
+        WITH acts AS (
+            SELECT date_trunc(:period, a.start_time_local)::date AS period_start,
+                   COUNT(*)::int AS rides,
+                   COALESCE(
+                     SUM(
+                       CASE WHEN NOT a.exclude_power AND a.avg_power_w > 0
+                            THEN a.avg_power_w * COALESCE(a.moving_s, a.duration_s, 0) / 1000.0
+                       END
+                     ), 0
+                   )::double precision AS work_kj,
+                   COALESCE(
+                     SUM(CASE WHEN NOT a.exclude_power THEN a.training_stress_score END), 0
+                   )::double precision AS tss
+            FROM garmin.activity a
+            WHERE a.start_time_local >= date_trunc(:period, CAST(:start AS timestamp))
+              AND a.start_time_local < :end_excl
+              AND a.sport_group = 'ride'
+            GROUP BY 1
+        ),
+        pzones AS (
+            SELECT date_trunc(:period, a.start_time_local)::date AS period_start,
+                   COALESCE(
+                     SUM(CASE WHEN z.zone IN (1, 2) THEN z.seconds END), 0
+                   )::double precision AS moderate_s,
+                   COALESCE(
+                     SUM(CASE WHEN z.zone IN (3, 4) THEN z.seconds END), 0
+                   )::double precision AS heavy_s,
+                   COALESCE(
+                     SUM(CASE WHEN z.zone >= 5 THEN z.seconds END), 0
+                   )::double precision AS severe_s
+            FROM garmin.activity a
+            JOIN garmin.activity_zone z ON z.activity_id = a.activity_id AND z.kind = 'power'
+            WHERE a.start_time_local >= date_trunc(:period, CAST(:start AS timestamp))
+              AND a.start_time_local < :end_excl
+              AND a.sport_group = 'ride'
+              AND NOT a.exclude_power
+            GROUP BY 1
+        ),
+        hrvs AS (
+            SELECT date_trunc(:period, CAST(day AS timestamp))::date AS period_start,
+                   AVG(last_night_avg)::double precision AS hrv_avg_ms
+            FROM garmin.hrv_daily
+            WHERE day >= date_trunc(:period, CAST(:start AS timestamp))::date
+              AND day <= :end
+              AND last_night_avg IS NOT NULL
+            GROUP BY 1
+        )
+        SELECT a.period_start, a.rides,
+               round(a.work_kj::numeric, 0)::double precision AS work_kj,
+               round(a.tss::numeric, 1)::double precision AS tss,
+               COALESCE(z.moderate_s, 0)::double precision AS moderate_s,
+               COALESCE(z.heavy_s, 0)::double precision AS heavy_s,
+               COALESCE(z.severe_s, 0)::double precision AS severe_s,
+               CASE WHEN h.hrv_avg_ms IS NOT NULL
+                    THEN round(h.hrv_avg_ms::numeric, 1)::double precision END AS hrv_avg_ms
+        FROM acts a
+        LEFT JOIN pzones z USING (period_start)
+        LEFT JOIN hrvs h USING (period_start)
+        ORDER BY a.period_start
+        """,
+        period=period,
+        **rng.params(),
+    )
+    return [PowerLoadPoint(**r) for r in data]
 
 
 @router.get("/intensity", response_model=list[TrainingIntensityPoint])

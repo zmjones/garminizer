@@ -8,8 +8,9 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query
 
 from garminizer.analytics.curves import STANDARD_DISTANCES_M
+from garminizer.analytics.cycling import fit_cp_wprime
 from garminizer.api.activity_sql import SUMMARY_COLUMNS, sport_only
-from garminizer.api.deps import SessionDep, SportDep, data_bounds, rows
+from garminizer.api.deps import SessionDep, SportDep, data_bounds, one, rows
 from garminizer.api.schemas import ActivitySummary, Model
 
 router = APIRouter(prefix="/api/records", tags=["records"])
@@ -19,6 +20,7 @@ CURVE_WINDOWS: tuple[tuple[str, str, int | None], ...] = (
     ("all", "All time", None),
     ("365d", "Last 365 days", 365),
     ("90d", "Last 90 days", 90),
+    ("42d", "Last 42 days", 42),
 )
 DISTANCE_LABELS: dict[float, str] = dict(
     zip(
@@ -64,9 +66,18 @@ class RecordsCurveWindow(Model):
     points: list[RecordsCurvePoint]
 
 
+class RecordsCPModel(Model):
+    window: str
+    cp_w: float
+    w_prime_kj: float
+    r2: float
+
+
 class RecordsCurve(Model):
     metric: str
     sport_group: str
+    weight_kg: float | None = None
+    cp_model: RecordsCPModel | None = None
     windows: list[RecordsCurveWindow]
 
 
@@ -144,7 +155,8 @@ def curves(
             WITH w(key, cut) AS (
                 VALUES ('all', CAST(NULL AS timestamp)),
                        ('365d', CAST(:cut_365d AS timestamp)),
-                       ('90d', CAST(:cut_90d AS timestamp))
+                       ('90d', CAST(:cut_90d AS timestamp)),
+                       ('42d', CAST(:cut_42d AS timestamp))
             )
             SELECT DISTINCT ON (w.key, b.duration_s)
                    w.key, b.duration_s, b.value, b.activity_id, a.start_time_local::date AS day
@@ -159,16 +171,49 @@ def curves(
             metric=metric,
             cut_365d=cuts["365d"],
             cut_90d=cuts["90d"],
+            cut_42d=cuts["42d"],
         )
         for r in data:
             points[r.pop("key")].append(RecordsCurvePoint(**r))
+    windows_out = [
+        RecordsCurveWindow(key=key, label=label, points=_envelope(points[key]))
+        for key, label, _ in CURVE_WINDOWS
+    ]
+    w_row = one(
+        session,
+        """
+        SELECT COALESCE(
+          (SELECT weight_kg FROM garmin.body_composition
+           WHERE weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1),
+          (SELECT weight_kg FROM garmin.athlete WHERE id = 1)
+        ) AS weight_kg
+        """,
+    )
+    weight_kg = (
+        round(float(w_row["weight_kg"]), 1)
+        if w_row and w_row.get("weight_kg") is not None
+        else None
+    )
+    cp_model: RecordsCPModel | None = None
+    if metric == "power":
+        by_key = {w.key: w.points for w in windows_out}
+        for win_key in ("90d", "365d", "all"):
+            mmp = {p.duration_s: p.value for p in by_key.get(win_key, [])}
+            fit = fit_cp_wprime(mmp)
+            if fit is not None:
+                cp_model = RecordsCPModel(
+                    window=win_key,
+                    cp_w=fit.cp_w,
+                    w_prime_kj=round(fit.w_prime_j / 1000.0, 1),
+                    r2=fit.r2,
+                )
+                break
     return RecordsCurve(
         metric=metric,
         sport_group=group,
-        windows=[
-            RecordsCurveWindow(key=key, label=label, points=_envelope(points[key]))
-            for key, label, _ in CURVE_WINDOWS
-        ],
+        weight_kg=weight_kg,
+        cp_model=cp_model,
+        windows=windows_out,
     )
 
 

@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/activities/{activity_id}/analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Activity Analysis
+         * @description Sauce-style cycling physics: peak power/VAM windows, W'bal, xPower, VI, and durability.
+         */
+        get: operations["activity_analysis_api_activities__activity_id__analysis_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/activities/{activity_id}/curve": {
         parameters: {
             query?: never;
@@ -708,6 +728,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/performance/progression": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Power Progression
+         * @description Rolling power progression (CP, W', 5s/1m/5m/20m/60m in W and historical W/kg) over time.
+         */
+        get: operations["power_progression_api_performance_progression_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/records/cumulative": {
         parameters: {
             query?: never;
@@ -1050,6 +1090,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/training/power-load": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Training Power Load
+         * @description Multi-channel power load per week/month: kJ work, TSS, 3-domain hours, overnight HRV.
+         */
+        get: operations["training_power_load_api_training_power_load_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/training/status": {
         parameters: {
             query?: never;
@@ -1205,6 +1265,41 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActivityAnalysis */
+        ActivityAnalysis: {
+            /** Activity Id */
+            activity_id: number;
+            /** Cp W */
+            cp_w: number | null;
+            /** Durability */
+            durability: components["schemas"]["RideDurabilitySplitOut"][];
+            /** Matches Burned */
+            matches_burned: number;
+            /** Min W Bal Pct */
+            min_w_bal_pct: number | null;
+            /** Np W */
+            np_w: number | null;
+            /** Power Peaks */
+            power_peaks: components["schemas"]["RidePeakOut"][];
+            /** Vam Peaks */
+            vam_peaks: components["schemas"]["RidePeakOut"][];
+            /** Vi */
+            vi: number | null;
+            /** W Bal Pct */
+            w_bal_pct: number[];
+            /** W Bal T S */
+            w_bal_t_s: number[];
+            /** W Prime Kj */
+            w_prime_kj: number | null;
+            /** Weight Kg */
+            weight_kg: number | null;
+            /** Work Above Cp Kj */
+            work_above_cp_kj: number | null;
+            /** Work Kj */
+            work_kj: number | null;
+            /** Xpower W */
+            xpower_w: number | null;
+        };
         /** ActivityCurve */
         ActivityCurve: {
             /** Metric */
@@ -3339,6 +3434,81 @@ export interface components {
             /** Running */
             running: number | null;
         };
+        /** PowerLoadPoint */
+        PowerLoadPoint: {
+            /** Heavy S */
+            heavy_s: number;
+            /** Hrv Avg Ms */
+            hrv_avg_ms: number | null;
+            /** Moderate S */
+            moderate_s: number;
+            /**
+             * Period Start
+             * Format: date
+             */
+            period_start: string;
+            /** Rides */
+            rides: number;
+            /** Severe S */
+            severe_s: number;
+            /** Tss */
+            tss: number;
+            /** Work Kj */
+            work_kj: number;
+        };
+        /** PowerProgression */
+        PowerProgression: {
+            /** Latest Weight Kg */
+            latest_weight_kg: number | null;
+            /** Points */
+            points: components["schemas"]["PowerProgressionPoint"][];
+            /** Sport Group */
+            sport_group: string;
+            /** Step */
+            step: string;
+            /** Window Days */
+            window_days: number;
+        };
+        /** PowerProgressionPoint */
+        PowerProgressionPoint: {
+            /** Cp W */
+            cp_w: number | null;
+            /** Cp Wkg */
+            cp_wkg: number | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** P5 W */
+            p5_w: number | null;
+            /** P5 Wkg */
+            p5_wkg: number | null;
+            /** P60 W */
+            p60_w: number | null;
+            /** P60 Wkg */
+            p60_wkg: number | null;
+            /** P300 W */
+            p300_w: number | null;
+            /** P300 Wkg */
+            p300_wkg: number | null;
+            /** P1200 W */
+            p1200_w: number | null;
+            /** P1200 Wkg */
+            p1200_wkg: number | null;
+            /** P3600 W */
+            p3600_w: number | null;
+            /** P3600 Wkg */
+            p3600_wkg: number | null;
+            /** Rides */
+            rides: number;
+            /** W Prime Kj */
+            w_prime_kj: number | null;
+            /** Weight Kg */
+            weight_kg: number | null;
+            /** Work Kj */
+            work_kj: number;
+        };
         /** RecordsBestTime */
         RecordsBestTime: {
             /** Activity Id */
@@ -3352,6 +3522,17 @@ export interface components {
             name: string | null;
             /** Seconds */
             seconds: number;
+        };
+        /** RecordsCPModel */
+        RecordsCPModel: {
+            /** Cp W */
+            cp_w: number;
+            /** R2 */
+            r2: number;
+            /** W Prime Kj */
+            w_prime_kj: number;
+            /** Window */
+            window: string;
         };
         /** RecordsCumulative */
         RecordsCumulative: {
@@ -3380,10 +3561,13 @@ export interface components {
         };
         /** RecordsCurve */
         RecordsCurve: {
+            cp_model?: components["schemas"]["RecordsCPModel"] | null;
             /** Metric */
             metric: string;
             /** Sport Group */
             sport_group: string;
+            /** Weight Kg */
+            weight_kg?: number | null;
             /** Windows */
             windows: components["schemas"]["RecordsCurveWindow"][];
         };
@@ -3449,6 +3633,36 @@ export interface components {
             day: string;
             /** Seconds */
             seconds: number;
+        };
+        /** RideDurabilitySplitOut */
+        RideDurabilitySplitOut: {
+            /** After Kj */
+            after_kj: number;
+            /** Best 300S W */
+            best_300s_w: number | null;
+            /** Best 1200S W */
+            best_1200s_w: number | null;
+        };
+        /** RidePeakOut */
+        RidePeakOut: {
+            /** Avg Grade Pct */
+            avg_grade_pct?: number | null;
+            /** Avg Hr */
+            avg_hr?: number | null;
+            /** Avg Power W */
+            avg_power_w?: number | null;
+            /** Duration S */
+            duration_s: number;
+            /** Elevation Gain M */
+            elevation_gain_m?: number | null;
+            /** End S */
+            end_s: number;
+            /** Start S */
+            start_s: number;
+            /** Value */
+            value: number;
+            /** Wkg */
+            wkg?: number | null;
         };
         /** SleepDetail */
         SleepDetail: {
@@ -4522,6 +4736,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActivityDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activity_analysis_api_activities__activity_id__analysis_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                activity_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityAnalysis"];
                 };
             };
             /** @description Validation Error */
@@ -5737,6 +5982,44 @@ export interface operations {
             };
         };
     };
+    power_progression_api_performance_progression_get: {
+        parameters: {
+            query?: {
+                /** @description Last day (default: last day with data) */
+                end?: string | null;
+                /** @description Sport group: one of run, ride, swim, walk, hike, strength, cardio, winter, water, other */
+                sport?: string | null;
+                /** @description First day (default: 1 year before end) */
+                start?: string | null;
+                step?: "month" | "2weeks";
+                window_days?: 42 | 90 | 180;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PowerProgression"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cumulative_api_records_cumulative_get: {
         parameters: {
             query?: {
@@ -6244,6 +6527,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrainingLoadPoint"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    training_power_load_api_training_power_load_get: {
+        parameters: {
+            query?: {
+                /** @description Last day (default: last day with data) */
+                end?: string | null;
+                /** @description Bucket size (ISO week or calendar month) */
+                period?: "week" | "month";
+                /** @description First day (default: 1 year before end) */
+                start?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PowerLoadPoint"][];
                 };
             };
             /** @description Validation Error */

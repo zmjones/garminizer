@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
+from garminizer.analytics import curves, cycling, physio
 from garminizer.analytics.series import lttb
 from garminizer.api.activity_sql import (
     SUMMARY_COLUMNS,
@@ -391,6 +392,235 @@ def activity_streams(
         temperature_c=_out(cols["temperature_c"], idx, 1),
         lat=_out(cols["lat"], idx, 6),
         lon=_out(cols["lon"], idx, 6),
+    )
+
+
+class RidePeakOut(Model):
+    duration_s: int
+    value: float
+    wkg: float | None = None
+    start_s: int
+    end_s: int
+    avg_power_w: float | None = None
+    avg_hr: float | None = None
+    avg_grade_pct: float | None = None
+    elevation_gain_m: float | None = None
+
+
+class RideDurabilitySplitOut(Model):
+    after_kj: int
+    best_300s_w: float | None
+    best_1200s_w: float | None
+
+
+class ActivityAnalysis(Model):
+    activity_id: int
+    weight_kg: float | None
+    cp_w: float | None
+    w_prime_kj: float | None
+    work_kj: float | None
+    work_above_cp_kj: float | None
+    np_w: float | None
+    xpower_w: float | None
+    vi: float | None
+    min_w_bal_pct: float | None
+    matches_burned: int
+    power_peaks: list[RidePeakOut]
+    vam_peaks: list[RidePeakOut]
+    durability: list[RideDurabilitySplitOut]
+    w_bal_t_s: list[float]
+    w_bal_pct: list[float]
+
+
+def _ride_cp_and_weight(
+    session: SessionDep, day: datetime
+) -> tuple[float | None, float | None, float | None]:
+    """Return (weight_kg, cp_w, w_prime_j) anchored to the 90-day window ending on ``day``."""
+    w_row = one(
+        session,
+        """
+        SELECT COALESCE(
+          (SELECT weight_kg FROM garmin.body_composition
+           WHERE weight_kg IS NOT NULL AND measured_at <= :day
+           ORDER BY measured_at DESC LIMIT 1),
+          (SELECT weight_kg FROM garmin.body_composition
+           WHERE weight_kg IS NOT NULL ORDER BY measured_at ASC LIMIT 1),
+          (SELECT weight_kg FROM garmin.athlete WHERE id = 1)
+        ) AS weight_kg
+        """,
+        day=day,
+    )
+    weight_kg = (
+        round(float(w_row["weight_kg"]), 1)
+        if w_row and w_row.get("weight_kg") is not None
+        else None
+    )
+    cut = day - timedelta(days=90)
+    mmp_rows = rows(
+        session,
+        """
+        SELECT b.duration_s, MAX(b.value) AS value
+        FROM garmin.activity a
+        JOIN garmin.activity_best_effort b ON b.activity_id = a.activity_id
+        WHERE a.sport_group = 'ride'
+          AND NOT a.exclude_power
+          AND b.metric = 'power'
+          AND b.duration_s BETWEEN 120 AND 1200
+          AND a.start_time_local BETWEEN :cut AND :day
+        GROUP BY b.duration_s
+        """,
+        cut=cut,
+        day=day,
+    )
+    fit = cycling.fit_cp_wprime({int(r["duration_s"]): float(r["value"]) for r in mmp_rows})
+    if fit is not None:
+        return weight_kg, fit.cp_w, fit.w_prime_j
+    ftp_row = one(session, "SELECT ftp_w FROM garmin.athlete WHERE id = 1")
+    if ftp_row and ftp_row.get("ftp_w") is not None:
+        return weight_kg, float(ftp_row["ftp_w"]), 20_000.0
+    return weight_kg, None, None
+
+
+def _power_analysis_fields(
+    pwr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
+    hr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
+    *,
+    t0: int,
+    weight_kg: float | None,
+    cp_w: float | None,
+    w_prime_j: float | None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "work_kj": None,
+        "work_above_cp_kj": None,
+        "np_w": None,
+        "xpower_w": None,
+        "vi": None,
+        "min_w_bal_pct": None,
+        "matches_burned": 0,
+        "power_peaks": [],
+        "durability": [],
+        "w_bal_t_s": [],
+        "w_bal_pct": [],
+    }
+    if pwr_1hz is None or pwr_1hz.size == 0:
+        return out
+    fin_p = pwr_1hz[np.isfinite(pwr_1hz) & (pwr_1hz >= 0)]
+    if fin_p.size > 0:
+        out["work_kj"] = round(float(np.sum(fin_p)) / 1000.0, 0)
+        avg_p = float(np.mean(fin_p))
+        np_raw = physio.normalized_power(pwr_1hz)
+        xp_raw = cycling.xpower(pwr_1hz)
+        out["np_w"] = round(np_raw, 1) if np_raw is not None else None
+        out["xpower_w"] = round(xp_raw, 1) if xp_raw is not None else None
+        if np_raw is not None and avg_p > 0:
+            out["vi"] = round(np_raw / avg_p, 2)
+    if cp_w is not None and w_prime_j is not None:
+        above = np.maximum(np.where(np.isfinite(pwr_1hz), pwr_1hz - cp_w, 0.0), 0.0)
+        out["work_above_cp_kj"] = round(float(np.sum(above)) / 1000.0, 1)
+        bal, min_w_bal, matches = cycling.w_prime_balance(pwr_1hz, cp_w, w_prime_j)
+        t_grid = np.arange(bal.size, dtype=np.float64) + float(t0)
+        idx = lttb(t_grid, bal, 600)
+        out["min_w_bal_pct"] = min_w_bal
+        out["matches_burned"] = matches
+        out["w_bal_t_s"] = [float(v) for v in t_grid[idx]]
+        out["w_bal_pct"] = [round(float(v), 1) for v in bal[idx]]
+    out["power_peaks"] = [
+        RidePeakOut(
+            duration_s=pk.duration_s,
+            value=pk.value,
+            wkg=round(pk.value / weight_kg, 2) if weight_kg else None,
+            start_s=pk.start_s,
+            end_s=pk.end_s,
+            avg_power_w=pk.avg_power_w,
+            avg_hr=pk.avg_hr,
+        )
+        for pk in cycling.ride_power_peaks(pwr_1hz, hr_1hz=hr_1hz, t0_s=t0)
+    ]
+    out["durability"] = [
+        RideDurabilitySplitOut(
+            after_kj=sp.after_kj, best_300s_w=sp.best_300s_w, best_1200s_w=sp.best_1200s_w
+        )
+        for sp in cycling.durability_splits(pwr_1hz)
+    ]
+    return out
+
+
+@router.get("/{activity_id}/analysis", response_model=ActivityAnalysis)
+def activity_analysis(activity_id: int, session: SessionDep) -> ActivityAnalysis:
+    """Sauce-style cycling physics: peak power/VAM windows, W'bal, xPower, VI, and durability."""
+    act = one(
+        session,
+        """
+        SELECT activity_id, start_time_local, avg_power_w, exclude_power, exclude_hr
+        FROM garmin.activity WHERE activity_id = :id
+        """,
+        id=activity_id,
+    )
+    if act is None:
+        raise HTTPException(status_code=404, detail="activity not found")
+    weight_kg, cp_w, w_prime_j = _ride_cp_and_weight(session, act["start_time_local"])
+    sample_rows = rows(
+        session,
+        """
+        SELECT t_s, distance_m, altitude_m, hr, power_w
+        FROM garmin.activity_sample WHERE activity_id = :id ORDER BY t_s
+        """,
+        id=activity_id,
+    )
+    if not sample_rows:
+        return ActivityAnalysis(
+            activity_id=activity_id,
+            weight_kg=weight_kg,
+            cp_w=cp_w,
+            w_prime_kj=round(w_prime_j / 1000.0, 1) if w_prime_j else None,
+            vam_peaks=[],
+            **_power_analysis_fields(None, None, t0=0, weight_kg=None, cp_w=None, w_prime_j=None),
+        )
+    t_raw = _col([r["t_s"] for r in sample_rows])
+    t0 = int(t_raw[0]) if t_raw.size and np.isfinite(t_raw[0]) else 0
+    hr_raw = (
+        curves.clean_hr(_col([r["hr"] for r in sample_rows])) if not act["exclude_hr"] else None
+    )
+    hr_1hz = curves.resample_1hz(t_raw, hr_raw) if hr_raw is not None else None
+    alt_1hz = curves.resample_1hz(t_raw, _col([r["altitude_m"] for r in sample_rows]))
+    dist_1hz = curves.resample_1hz(t_raw, _col([r["distance_m"] for r in sample_rows]))
+
+    pwr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None = None
+    if not act["exclude_power"]:
+        p_clean = curves.clean_power(_col([r["power_w"] for r in sample_rows]))
+        if np.isfinite(p_clean).sum() >= 10 and float(np.nanmax(p_clean)) > 0:
+            pwr_1hz = curves.resample_1hz(t_raw, p_clean)
+
+    power_fields = _power_analysis_fields(
+        pwr_1hz, hr_1hz, t0=t0, weight_kg=weight_kg, cp_w=cp_w, w_prime_j=w_prime_j
+    )
+    vam_peaks = [
+        RidePeakOut(
+            duration_s=pk.duration_s,
+            value=pk.value,
+            wkg=round(pk.avg_power_w / weight_kg, 2)
+            if (weight_kg and pk.avg_power_w is not None)
+            else None,
+            start_s=pk.start_s,
+            end_s=pk.end_s,
+            avg_power_w=pk.avg_power_w,
+            avg_hr=pk.avg_hr,
+            avg_grade_pct=pk.avg_grade_pct,
+            elevation_gain_m=pk.elevation_gain_m,
+        )
+        for pk in cycling.ride_vam_peaks(
+            alt_1hz, dist_1hz, power_1hz=pwr_1hz, hr_1hz=hr_1hz, t0_s=t0
+        )
+    ]
+
+    return ActivityAnalysis(
+        activity_id=activity_id,
+        weight_kg=weight_kg,
+        cp_w=cp_w,
+        w_prime_kj=round(w_prime_j / 1000.0, 1) if w_prime_j else None,
+        vam_peaks=vam_peaks,
+        **power_fields,
     )
 
 

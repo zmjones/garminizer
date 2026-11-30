@@ -62,6 +62,7 @@ import {
   type MapMetric,
   type Streams,
 } from "./streams";
+import { CyclingAnalysis } from "./CyclingAnalysis";
 
 function StreamCharts({
   d,
@@ -784,6 +785,7 @@ export default function ActivityPage() {
               <EmptyState title="No per-second data for this activity" />
             </Card>
           )}
+          <CyclingAnalysis d={d} streams={streams.data} />
           <BestEfforts d={d} />
         </div>
         <div className="flex flex-col gap-5 xl:col-span-2">

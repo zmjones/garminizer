@@ -464,11 +464,22 @@ function histogram(values: number[]) {
   return { lo, hi, counts };
 }
 
-/** Efficiency factor per run over time and the aerobic-decoupling distribution. */
-export function EfficiencyCard({ data }: { data: Efficiency[] }) {
+/** Efficiency factor per activity over time and the aerobic-decoupling distribution. */
+export function EfficiencyCard({
+  data,
+  sport = "run",
+  onSportChange,
+}: {
+  data: Efficiency[];
+  sport?: "ride" | "run";
+  onSportChange?: (sport: "ride" | "run") => void;
+}) {
   const mode = useMode();
   const units = useUnits();
   const navigate = useNavigate();
+  const isRide = sport === "ride";
+  const noun = isRide ? "ride" : "run";
+  const plural = isRide ? "rides" : "runs";
   const decoupling = useMemo(
     () => data.map((d) => d.aerobic_decoupling_pct).filter((v): v is number => v !== null),
     [data],
@@ -476,7 +487,7 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
   const runs = Math.min(10, Math.max(3, Math.round(data.length / 8)));
 
   const efOption = useMemo<ChartOption>(() => {
-    const color = sportColor("run", mode);
+    const color = sportColor(sport, mode);
     const c = CHROME[mode];
     const mean = smooth(
       data.map((d) => d.efficiency_factor),
@@ -491,13 +502,23 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
         if (it.seriesIndex === 1)
           return (
             tooltipTitle(longDay(d.day)) +
-            tooltipRow(color, `${runs}-run average`, fmtNumber(mean[it.dataIndex], 2))
+            tooltipRow(color, `${runs}-${noun} average`, fmtNumber(mean[it.dataIndex], 2))
           );
         return (
-          tooltipTitle(d.name ?? "Run") +
+          tooltipTitle(d.name ?? (isRide ? "Ride" : "Run")) +
           `<div style="color:${c.muted};margin:-2px 0 6px">${fmtDate(d.day)}</div>` +
-          tooltipRow(NEUTRAL[mode], "Efficiency factor", fmtNumber(d.efficiency_factor, 2)) +
-          tooltipRow("transparent", "Pace", fmtPace(d.avg_speed_mps, units)) +
+          tooltipRow(
+            NEUTRAL[mode],
+            "Efficiency factor",
+            `${fmtNumber(d.efficiency_factor, 2)} ${isRide ? "W/bpm" : ""}`.trim(),
+          ) +
+          (isRide
+            ? tooltipRow(
+                "transparent",
+                "Avg power",
+                d.avg_power_w ? `${fmtNumber(d.avg_power_w)} W` : DASH,
+              )
+            : tooltipRow("transparent", "Pace", fmtPace(d.avg_speed_mps, units))) +
           tooltipRow("transparent", "Avg heart rate", d.avg_hr ? `${d.avg_hr} bpm` : DASH) +
           (d.aerobic_decoupling_pct !== null
             ? tooltipRow("transparent", "Decoupling", fmtPercent(d.aerobic_decoupling_pct, 1))
@@ -505,25 +526,25 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
         );
       }),
       xAxis: timeAxis(),
-      yAxis: valueYAxis(undefined, (v) => fmtNumber(v, 2), { scale: true }),
+      yAxis: valueYAxis(isRide ? "W/bpm" : undefined, (v) => fmtNumber(v, 2), { scale: true }),
       series: [
         {
           type: "scatter",
-          name: "Each run",
+          name: `Each ${noun}`,
           symbolSize: 7,
           cursor: "pointer",
           itemStyle: { color: NEUTRAL[mode], opacity: 0.75 },
           data: data.map((d) => [dayX(d.day), d.efficiency_factor, d.activity_id]),
         },
         line(
-          `${runs}-run average`,
+          `${runs}-${noun} average`,
           data.map((d, i) => [dayX(d.day), mean[i]]),
           color,
           { z: 3 },
         ),
       ],
     };
-  }, [data, mode, units, runs]);
+  }, [data, mode, units, runs, sport, isRide, noun]);
 
   const hist = useMemo(() => (decoupling.length ? histogram(decoupling) : null), [decoupling]);
   const histOption = useMemo<ChartOption>(() => {
@@ -555,7 +576,7 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
       tooltip: itemTooltip((p) => {
         const it = p as { dataIndex: number; color: string };
         const n = hist.counts[it.dataIndex] ?? 0;
-        return tooltipRow(it.color, label(it.dataIndex), `${n} ${n === 1 ? "run" : "runs"}`);
+        return tooltipRow(it.color, label(it.dataIndex), `${n} ${n === 1 ? noun : plural}`);
       }),
       xAxis: {
         type: "value",
@@ -565,7 +586,7 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
         splitLine: { show: false },
         axisLabel: { formatter: (v: number) => `${fmtNumber(v)} %`, hideOverlap: true },
       },
-      yAxis: valueYAxis("runs", (v) => fmtNumber(v), { minInterval: 1 }),
+      yAxis: valueYAxis(plural, (v) => fmtNumber(v), { minInterval: 1 }),
       series: [
         {
           ...series(`Under ${DECOUPLING_GUIDE} %`, true, div.negative),
@@ -574,30 +595,50 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
         series(`${DECOUPLING_GUIDE} % or more`, false, div.positive),
       ],
     };
-  }, [hist, mode]);
+  }, [hist, mode, noun, plural]);
 
   const well = decoupling.filter((v) => v < DECOUPLING_GUIDE).length;
-  const color = sportColor("run", mode);
+  const color = sportColor(sport, mode);
   return (
     <Card
       className="lg:col-span-2"
-      title="Running efficiency"
-      subtitle="Efficiency factor = speed per heartbeat (m/min per bpm); rising means more speed for the same effort"
+      title={isRide ? "Cycling efficiency" : "Running efficiency"}
+      subtitle={
+        isRide
+          ? "Efficiency factor = watts per heartbeat (W/bpm) on clean-HR rides; rising means more power for the same cardiac cost"
+          : "Efficiency factor = speed per heartbeat (m/min per bpm); rising means more speed for the same effort"
+      }
+      actions={
+        onSportChange ? (
+          <Segmented
+            size="sm"
+            label="Efficiency sport"
+            value={sport}
+            onChange={(v) => onSportChange(v as "ride" | "run")}
+            options={[
+              { value: "ride", label: "Cycling" },
+              { value: "run", label: "Running" },
+            ]}
+          />
+        ) : undefined
+      }
     >
       {data.length === 0 ? (
-        <EmptyState title="No runs with heart rate in this period" />
+        <EmptyState
+          title={`No ${plural} with clean ${isRide ? "power and heart rate" : "heart rate"} in this period`}
+        />
       ) : (
         <div className="grid gap-6 lg:grid-cols-5">
           <div className="min-w-0 lg:col-span-3">
             <div className="mb-1 flex flex-wrap gap-x-4 gap-y-1.5">
-              <LegendItem color={NEUTRAL[mode]} label={`Each run · ${data.length}`} />
-              <LegendItem shape="line" color={color} label={`${runs}-run average`} />
+              <LegendItem color={NEUTRAL[mode]} label={`Each ${noun} · ${data.length}`} />
+              <LegendItem shape="line" color={color} label={`${runs}-${noun} average`} />
             </div>
             <Chart
               option={efOption}
               zoom
               height={260}
-              ariaLabel="Efficiency factor per run with a rolling average"
+              ariaLabel={`Efficiency factor per ${noun} with a rolling average`}
               onEvents={{
                 click: (p) => {
                   const id = (p as { value?: number[] }).value?.[2];
@@ -611,7 +652,9 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
             />
           </div>
           <div className="min-w-0 lg:col-span-2">
-            <p className="mb-1 text-xs font-medium text-ink-2">Aerobic decoupling per run</p>
+            <p className="mb-1 text-xs font-medium text-ink-2">
+              Aerobic decoupling ({isRide ? "Pw:Hr" : "Pa:Hr"}) per {noun}
+            </p>
             {hist ? (
               <>
                 <div className="mb-1 flex flex-wrap gap-x-4 gap-y-1.5">
@@ -621,15 +664,15 @@ export function EfficiencyCard({ data }: { data: Efficiency[] }) {
                 <Chart
                   option={histOption}
                   height={210}
-                  ariaLabel="Distribution of aerobic decoupling across runs"
+                  ariaLabel={`Distribution of aerobic decoupling across ${plural}`}
                 />
                 <p className="mt-2 text-xs text-ink-3">
                   <span className="font-medium text-ink-2">
-                    {well} of {decoupling.length} runs (
+                    {well} of {decoupling.length} {plural} (
                     {fmtPercent((well / decoupling.length) * 100)})
                   </span>{" "}
-                  stayed under 5 %: heart rate held steady against pace, the mark of a well-paced
-                  aerobic effort. More drift means the pace outran your aerobic base.
+                  stayed under 5 %: heart rate held steady against {isRide ? "power" : "pace"}, the
+                  mark of strong aerobic durability.
                 </p>
               </>
             ) : (

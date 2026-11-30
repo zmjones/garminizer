@@ -33,6 +33,7 @@ const WINDOW_STYLE: Record<string, { slot: number | null; dashed: boolean }> = {
   all: { slot: null, dashed: true },
   "365d": { slot: 0, dashed: false },
   "90d": { slot: 1, dashed: false },
+  "42d": { slot: 2, dashed: false },
 };
 
 function windowColor(key: string, mode: Mode): string {
@@ -44,14 +45,26 @@ function windowColor(key: string, mode: Mode): string {
 export function CurveCard({ sport }: { sport: string }) {
   const mode = useMode();
   const units = useUnits();
-  const [metric, setMetric] = useState<CurveMetric>("speed");
+  const [metric, setMetric] = useState<CurveMetric>(sport === "ride" ? "power" : "speed");
+  const [powerUnit, setPowerUnit] = useState<"watts" | "wkg">("watts");
   const q = api.useQuery(
     "get",
     "/api/records/curves",
     { params: { query: { sport, metric } } },
     { placeholderData: (prev) => prev },
   );
-  const disp = useMemo(() => curveDisplay(metric, sport, units), [metric, sport, units]);
+  const weightKg = q.data?.weight_kg ?? null;
+  const useWkg = metric === "power" && powerUnit === "wkg" && weightKg !== null && weightKg > 0;
+  const baseDisp = useMemo(() => curveDisplay(metric, sport, units), [metric, sport, units]);
+  const disp = useMemo(() => {
+    if (!useWkg || !weightKg) return baseDisp;
+    return {
+      ...baseDisp,
+      value: (v: number) => v / weightKg,
+      format: (v: number) => fmtNumber(v, 2),
+      unit: "W/kg",
+    };
+  }, [baseDisp, useWkg, weightKg]);
   const windows = useMemo(
     () =>
       (q.data?.windows ?? [])
@@ -146,23 +159,45 @@ export function CurveCard({ sport }: { sport: string }) {
       : metric === "power"
         ? "power"
         : "heart rate";
+  const cpModel = metric === "power" ? (q.data?.cp_model ?? null) : null;
+
   return (
     <Card
       className="lg:col-span-2"
       title={`Best ${metricName} by duration · ${sportLabel(sport)}`}
-      subtitle="Your best average held for every duration, all-time against the last 365 and 90 days"
+      subtitle={
+        cpModel
+          ? `All-time vs 365 / 90 / 42 days · ${cpModel.window} CP ${fmtNumber(cpModel.cp_w)} W${
+              weightKg ? ` (${fmtNumber(cpModel.cp_w / weightKg, 2)} W/kg)` : ""
+            } · W' ${fmtNumber(cpModel.w_prime_kj, 1)} kJ (R² ${fmtNumber(cpModel.r2, 2)})`
+          : "Your best average held for every duration, all-time against the last 365, 90 and 42 days"
+      }
       actions={
-        <Segmented
-          size="sm"
-          label="Curve metric"
-          value={metric}
-          onChange={setMetric}
-          options={[
-            { value: "speed", label: usesPace(sport) ? "Pace" : "Speed" },
-            { value: "power", label: "Power" },
-            { value: "hr", label: "Heart rate" },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {metric === "power" && weightKg !== null && (
+            <Segmented
+              size="sm"
+              label="Power units"
+              value={useWkg ? "wkg" : "watts"}
+              onChange={(v) => setPowerUnit(v as "watts" | "wkg")}
+              options={[
+                { value: "watts", label: "W" },
+                { value: "wkg", label: "W/kg" },
+              ]}
+            />
+          )}
+          <Segmented
+            size="sm"
+            label="Curve metric"
+            value={metric}
+            onChange={setMetric}
+            options={[
+              { value: "speed", label: usesPace(sport) ? "Pace" : "Speed" },
+              { value: "power", label: "Power" },
+              { value: "hr", label: "Heart rate" },
+            ]}
+          />
+        </div>
       }
     >
       <QueryState

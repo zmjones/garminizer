@@ -10,6 +10,7 @@ import { sportLabel } from "@/lib/sports";
 import { CATEGORICAL, DIVERGING, MEASURE_COLORS, STATUS } from "@/lib/tokens";
 import { acwrState } from "@/lib/status";
 import { AcwrCard, FocusCard, PmcCard, StatusCard } from "./LoadCharts";
+import { PowerLoadCard } from "./PowerLoadCard";
 import { formZone } from "./util";
 import { EffectsCard, IntensityCard, VolumeCard } from "./VolumeCharts";
 
@@ -158,6 +159,7 @@ export default function TrainingPage() {
             sportFiltered={range.sport !== null}
           />
           <StatusCard query={status} start={range.start} end={range.end} />
+          <PowerLoadCard start={range.start} end={range.end} />
           <AcwrCard query={load} start={range.start} end={range.end} />
           <FocusCard query={status} />
           <VolumeCard />
