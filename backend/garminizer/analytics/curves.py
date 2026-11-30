@@ -62,6 +62,75 @@ def _neighbor_support(values: FloatArray, threshold: FloatArray, radius: int = 2
     return counts
 
 
+# Sustained-power physiological ceilings (window samples at ~1 Hz, max plausible mean watts).
+# Generously above world-class road cycling records so legitimate sprints/efforts are untouched,
+# while power-meter calibration drift or stuck-oscillating bursts are cleanly rejected.
+POWER_DURATION_CEILINGS: tuple[tuple[int, float], ...] = (
+    (30, 1100.0),
+    (60, 900.0),
+    (180, 650.0),
+    (300, 580.0),
+    (1200, 500.0),
+)
+
+
+def _expand_direction(
+    x: FloatArray, mask: np.ndarray, indices: Iterable[int], floor_w: float, bridge: int
+) -> None:
+    gap = bridge + 1
+    for i in indices:
+        if mask[i]:
+            gap = 0
+        elif gap <= bridge:
+            v = x[i]
+            if not math.isfinite(v):
+                gap += 1
+            elif v > floor_w:
+                mask[i] = True
+                gap = 0
+            else:
+                gap = bridge + 1
+
+
+def _expand_high_mask(
+    x: FloatArray, seed: np.ndarray, *, floor_w: float, bridge: int = 3
+) -> np.ndarray:
+    """Expand a boolean fault mask outward across contiguous readings above ``floor_w``."""
+    mask = seed.copy()
+    if not mask.any():
+        return mask
+    n = x.size
+    _expand_direction(x, mask, range(n), floor_w, bridge)
+    _expand_direction(x, mask, range(n - 1, -1, -1), floor_w, bridge)
+    return mask
+
+
+def _mask_sustained_power_faults(x: FloatArray) -> None:
+    """Mask sustained physiologically impossible bursts in place, shortest window first."""
+    n = x.size
+    for win, ceiling_w in POWER_DURATION_CEILINGS:
+        if n < win:
+            continue
+        fin = np.isfinite(x)
+        csum = np.concatenate(([0.0], np.cumsum(np.where(fin, x, 0.0))))
+        ccnt = np.concatenate(([0], np.cumsum(fin.astype(np.int32))))
+        cnt = ccnt[win:] - ccnt[:-win]
+        means = np.where(cnt >= (win // 2), (csum[win:] - csum[:-win]) / np.maximum(cnt, 1), 0.0)
+        hits = np.flatnonzero(means > ceiling_w)
+        if hits.size == 0:
+            continue
+        diff = np.zeros(n + 1, dtype=np.int32)
+        diff[hits] += 1
+        diff[hits + win] -= 1
+        in_hit = np.cumsum(diff[:-1]) > 0
+        # Only mask the elevated culprit readings inside flagged windows, then expand their
+        # contiguous >500 W edges so surrounding normal riding is preserved.
+        culprit = in_hit & np.isfinite(x) & (x > max(500.0, ceiling_w * 0.75))
+        if culprit.any():
+            x[culprit] = np.nan
+            x[_expand_high_mask(x, culprit, floor_w=500.0, bridge=3)] = np.nan
+
+
 def clean_power(
     values: ArrayLike,
     *,
@@ -70,20 +139,24 @@ def clean_power(
     stuck_run: int = 4,
     spike_jump_w: float = 900.0,
 ) -> FloatArray:
-    """Reject power-meter spikes and frozen high-wattage packets (set to NaN).
+    """Reject power-meter spikes, overload skirts, and sustained drift bursts (set to NaN).
 
     Removes:
-    - negative readings or values above ``max_w``;
+    - negative readings or values above ``max_w`` (plus contiguous > 700 W overload skirts);
     - constant stuck-high runs (spread <= 1 W for >= ``stuck_run`` consecutive samples at
       >= ``stuck_min_w``), typical of ANT+/BLE power meter lock-ups;
+    - sustained physiologically impossible windows (calibration/offset drift bursts) and their
+      contiguous > 500 W edges;
     - isolated 1-2 sample spikes jumping > ``spike_jump_w`` above local median without
       neighboring support (real sprints ramp across multiple samples).
     """
     x = np.asarray(values, dtype=np.float64).ravel().copy()
     if x.size == 0:
         return x
-    bad = ~np.isfinite(x) | (x < 0.0) | (x > max_w)
-    x[bad] = np.nan
+    overload = np.isfinite(x) & (x > max_w)
+    x[~np.isfinite(x) | (x < 0.0) | overload] = np.nan
+    if overload.any():
+        x[_expand_high_mask(x, overload, floor_w=700.0, bridge=3)] = np.nan
 
     # Detect frozen/stuck high-power packets (exact or <= 1 W spread for stuck_run+ samples).
     if x.size >= stuck_run:
@@ -100,6 +173,9 @@ def clean_power(
             if j - i >= stuck_run:
                 x[i:j] = np.nan
             i = j
+
+    # Reject sustained physiologically impossible bursts (power-meter drift / offset faults).
+    _mask_sustained_power_faults(x)
 
     # Reject unsupported isolated spikes (1-2 samples jumping far above surrounding median).
     if x.size >= 5:

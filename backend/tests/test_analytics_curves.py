@@ -186,11 +186,31 @@ def test_clean_power_rejects_spikes_and_stuck_high_packets() -> None:
 
 
 def test_clean_power_preserves_legitimate_sprint() -> None:
-    # Realistic 6 s sprint with natural variance stays intact.
-    p = np.array([220.0] * 6 + [980.0, 1140.0, 1210.0, 1185.0, 1120.0, 1010.0] + [240.0] * 6)
+    # Realistic 6 s sprint up to ~1520 W with natural variance stays intact.
+    p = np.array([220.0] * 6 + [1280.0, 1490.0, 1525.0, 1510.0, 1420.0, 1180.0] + [240.0] * 6)
     cleaned = clean_power(p)
     assert np.isfinite(cleaned).all()
-    assert np.max(cleaned) == pytest.approx(1210.0)
+    assert np.max(cleaned) == pytest.approx(1525.0)
+
+
+def test_clean_power_rejects_overload_skirt_and_sustained_drift() -> None:
+    # 1) Overload > 2000 W followed by a 1850 W trailing skirt: both must be rejected.
+    p = np.full(120, 240.0)
+    p[20:25] = [2600.0, 2450.0, 2200.0, 1890.0, 1840.0]
+    cleaned = clean_power(p)
+    assert np.isnan(cleaned[20:25]).all()
+    assert np.nanmax(cleaned) == pytest.approx(240.0)
+
+    # 2) Oscillating calibration-drift burst (~1350-1500 W for 70 s): entire burst + >500 W edges
+    #    must be rejected while normal 260 W riding before/after is preserved.
+    rng = np.random.default_rng(42)
+    drift = np.full(200, 260.0)
+    drift[50:120] = rng.uniform(1300.0, 1500.0, size=70)
+    drift[48:50] = [620.0, 740.0]
+    drift[120:122] = [710.0, 580.0]
+    cleaned_drift = clean_power(drift)
+    assert np.isnan(cleaned_drift[48:122]).all()
+    assert np.nanmax(cleaned_drift) == pytest.approx(260.0)
 
 
 def test_clean_hr_rejects_strap_lockon_and_single_sample_spike() -> None:

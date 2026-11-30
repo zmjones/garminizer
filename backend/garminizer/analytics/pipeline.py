@@ -20,7 +20,7 @@ from garminizer import models as m
 from garminizer.analytics import FloatArray, curves, cycling, geo, load, physio, series
 from garminizer.sports import DISTANCE_GROUPS
 
-ANALYTICS_VERSION = 3
+ANALYTICS_VERSION = 4
 TILE_ZOOM = 14
 TRACK_MAX_POINTS = 600
 _SAMPLE_COLS = (
@@ -191,9 +191,25 @@ def _track(lat: FloatArray, lon: FloatArray) -> dict[str, Any] | None:
     }
 
 
-def _splits(aid: int, s: dict[str, FloatArray]) -> list[dict[str, Any]]:
+def _splits(
+    aid: int,
+    s: dict[str, FloatArray],
+    *,
+    cleaned_hr: FloatArray | None = None,
+    cleaned_power: FloatArray | None = None,
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    extras = {"hr": s["hr"], "cadence": s["cadence"], "power": s["power_w"]}
+    extras = {
+        "hr": cleaned_hr
+        if cleaned_hr is not None and cleaned_hr.size == s["t_s"].size
+        else s["hr"],
+        "cadence": s["cadence"],
+        "power": (
+            cleaned_power
+            if cleaned_power is not None and cleaned_power.size == s["t_s"].size
+            else s["power_w"]
+        ),
+    }
     for unit, length in (("km", 1000.0), ("mi", 1609.344)):
         for sp in series.even_splits(s["t_s"], s["distance_m"], length, extras, s["altitude_m"]):
             out.append(
@@ -385,6 +401,11 @@ def process_activity(
             if not ex_hr and _has(s["hr"])
             else np.empty(0, dtype=np.float64)
         )
+        cleaned_power = (
+            curves.clean_power(s["power_w"])
+            if not ex_power and _has(s["power_w"])
+            else np.empty(0, dtype=np.float64)
+        )
         if not ex_hr and _has(cleaned_hr):
             values["trimp"] = round(
                 physio.trimp_banister(cleaned_hr, _dt(s["t_s"]), p.hr_rest, p.hr_max, p.sex), 1
@@ -394,7 +415,12 @@ def process_activity(
         values.update(_power_summary(activity, s, p))
         values.update(_efficiency_summary(activity, s, cleaned_hr))
         if group in DISTANCE_GROUPS and _has(s["distance_m"]) and np.nanmax(s["distance_m"]) > 500:
-            rows[m.ActivitySplit] = _splits(aid, s)
+            rows[m.ActivitySplit] = _splits(
+                aid,
+                s,
+                cleaned_hr=cleaned_hr if _has(cleaned_hr) else None,
+                cleaned_power=cleaned_power if _has(cleaned_power) else None,
+            )
         if not ex_speed and group == "run" and _has(s["distance_m"]):
             rows[m.ActivityBestDistance] = [
                 {"activity_id": aid, "distance_m": d, "seconds": secs}

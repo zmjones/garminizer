@@ -345,6 +345,13 @@ def activity_streams(
     session: SessionDep,
     points: Annotated[int, Query(ge=50, le=10_000)] = 1500,
 ) -> Streams:
+    act = one(
+        session,
+        "SELECT sport_group FROM garmin.activity WHERE activity_id = :id",
+        id=activity_id,
+    )
+    if act is None:
+        raise HTTPException(status_code=404, detail="activity not found")
     data = rows(
         session,
         "SELECT t_s, distance_m, hr, speed_mps, altitude_m, cadence, power_w, temperature_c, "
@@ -352,25 +359,24 @@ def activity_streams(
         id=activity_id,
     )
     if not data:
-        if one(
-            session, "SELECT 1 AS x FROM garmin.activity WHERE activity_id = :id", id=activity_id
-        ):
-            return Streams(
-                points=0,
-                source_points=0,
-                t_s=[],
-                distance_m=[],
-                hr=[],
-                speed_mps=[],
-                altitude_m=[],
-                cadence=[],
-                power_w=[],
-                temperature_c=[],
-                lat=[],
-                lon=[],
-            )
-        raise HTTPException(status_code=404, detail="activity not found")
+        return Streams(
+            points=0,
+            source_points=0,
+            t_s=[],
+            distance_m=[],
+            hr=[],
+            speed_mps=[],
+            altitude_m=[],
+            cadence=[],
+            power_w=[],
+            temperature_c=[],
+            lat=[],
+            lon=[],
+        )
     cols = {k: _col([r[k] for r in data]) for k in data[0]}
+    cols["power_w"] = curves.clean_power(cols["power_w"])
+    cols["hr"] = curves.clean_hr(cols["hr"])
+    cols["speed_mps"] = curves.clean_speed(cols["speed_mps"], sport_group=str(act["sport_group"]))
     t = cols["t_s"]
     key = next(
         (
@@ -639,7 +645,10 @@ def activity_curve(
                (SELECT max(b.value) FROM garmin.activity_best_effort b
                 JOIN garmin.activity x ON x.activity_id = b.activity_id
                 WHERE b.metric = e.metric AND b.duration_s = e.duration_s
-                  AND x.sport_group = a.sport_group) AS best
+                  AND x.sport_group = a.sport_group
+                  AND ((e.metric = 'power' AND NOT x.exclude_power)
+                    OR (e.metric = 'hr' AND NOT x.exclude_hr)
+                    OR (e.metric = 'speed' AND NOT x.exclude_speed))) AS best
         FROM garmin.activity_best_effort e JOIN garmin.activity a USING (activity_id)
         WHERE e.activity_id = :id AND e.metric = :metric
         ORDER BY e.duration_s
