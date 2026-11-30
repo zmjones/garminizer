@@ -101,6 +101,22 @@ class Activity(Base):
         server_default="false",
         comment="Exclude speed and distance stream from curves and distance records",
     )
+    best_300s_after_1500kj_w: Mapped[Real | None] = mapped_column(
+        comment="Best 5-min power (W) after burning 1500 kJ in this activity"
+    )
+    best_1200s_after_1500kj_w: Mapped[Real | None] = mapped_column(
+        comment="Best 20-min power (W) after burning 1500 kJ in this activity"
+    )
+    best_300s_after_2000kj_w: Mapped[Real | None] = mapped_column(
+        comment="Best 5-min power (W) after burning 2000 kJ in this activity"
+    )
+    best_1200s_after_2000kj_w: Mapped[Real | None] = mapped_column(
+        comment="Best 20-min power (W) after burning 2000 kJ in this activity"
+    )
+    strava_id: Mapped[Big | None] = mapped_column(
+        comment="Matched Strava activity ID for external linking"
+    )
+    strava_name: Mapped[str | None] = mapped_column(comment="Matched Strava activity title")
     aerobic_decoupling_pct: Mapped[Real | None] = mapped_column(
         comment="Pa:HR drift first vs second half (computed by Garminizer)"
     )

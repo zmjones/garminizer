@@ -41,8 +41,8 @@ export const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { to: "/activities", label: "Activities", icon: ListOrdered, filters: "range+sport" },
       { to: "/training", label: "Training load", icon: TrendingUp, filters: "range+sport" },
-      { to: "/performance", label: "Performance", icon: Gauge, filters: "range" },
-      { to: "/records", label: "Records", icon: Trophy, filters: "sport", defaultSport: "run" },
+      { to: "/performance", label: "Performance", icon: Gauge, filters: "range+sport" },
+      { to: "/records", label: "Records", icon: Trophy, filters: "sport", defaultSport: "ride" },
       {
         to: "/calendar",
         label: "Calendar",

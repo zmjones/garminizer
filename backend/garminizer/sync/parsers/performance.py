@@ -132,9 +132,18 @@ def parse_max_metrics(payload: Any, ctx: ParseContext) -> list[RowOp]:
     for e in _snapshots(payload):
         generic = obj_or_empty(e.get("generic"), "generic")
         cycling = obj_or_empty(e.get("cycling"), "cycling")
+        generic_sport = str(generic.get("sport") or "").upper()
+        generic_vo2 = rnd(first(generic, "vo2MaxPreciseValue", "vo2MaxValue"), 1)
+        cycling_vo2 = rnd(first(cycling, "vo2MaxPreciseValue", "vo2MaxValue"), 1)
+        if generic_sport == "CYCLING":
+            vo2_run = None
+            vo2_ride = cycling_vo2 if cycling_vo2 is not None else generic_vo2
+        else:
+            vo2_run = generic_vo2
+            vo2_ride = cycling_vo2
         row: dict[str, Any] = {
-            "vo2max_running": rnd(first(generic, "vo2MaxPreciseValue", "vo2MaxValue"), 1),
-            "vo2max_cycling": rnd(first(cycling, "vo2MaxPreciseValue", "vo2MaxValue"), 1),
+            "vo2max_running": vo2_run,
+            "vo2max_cycling": vo2_ride,
             "fitness_age": rnd(generic.get("fitnessAge"), 1),
         }
         if not has_values(row):

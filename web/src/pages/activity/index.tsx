@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudSun,
+  ExternalLink,
   Flame,
   Footprints,
   Gauge,
@@ -646,6 +647,18 @@ export default function ActivityPage() {
           </div>
         </div>
         <div className="flex items-center gap-1">
+          {d.strava_id && (
+            <a
+              href={`https://www.strava.com/activities/${d.strava_id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={d.strava_name ?? "View on Strava"}
+              className="inline-flex items-center gap-1.5 rounded-control border border-edge px-3 py-1.5 text-sm font-medium text-ink hover:bg-hover"
+            >
+              Strava
+              <ExternalLink size={14} className="text-ink-2" />
+            </a>
+          )}
           <Link
             to="/activities"
             search={(p: Record<string, unknown>) => p}

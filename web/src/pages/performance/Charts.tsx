@@ -64,31 +64,39 @@ function seriesTooltip(format: (v: number) => string) {
 }
 
 /** VO2max trend for running and cycling (sport colours). */
-export function Vo2Card({ data }: { data: Series["vo2max"] }) {
+export function Vo2Card({ data, sport = null }: { data: Series["vo2max"]; sport?: string | null }) {
   const mode = useMode();
   const lines = useMemo(
     () =>
       [
-        {
-          name: "Running",
-          color: sportColor("run", mode),
-          data: withGaps(
-            data
-              .filter((d) => d.running !== null)
-              .map((d) => [dayX(d.day), d.running!] as [number, number]),
-          ),
-        },
-        {
-          name: "Cycling",
-          color: sportColor("ride", mode),
-          data: withGaps(
-            data
-              .filter((d) => d.cycling !== null)
-              .map((d) => [dayX(d.day), d.cycling!] as [number, number]),
-          ),
-        },
+        ...(sport === null || sport === "run"
+          ? [
+              {
+                name: "Running",
+                color: sportColor("run", mode),
+                data: withGaps(
+                  data
+                    .filter((d) => d.running !== null)
+                    .map((d) => [dayX(d.day), d.running!] as [number, number]),
+                ),
+              },
+            ]
+          : []),
+        ...(sport === null || sport === "ride"
+          ? [
+              {
+                name: "Cycling",
+                color: sportColor("ride", mode),
+                data: withGaps(
+                  data
+                    .filter((d) => d.cycling !== null)
+                    .map((d) => [dayX(d.day), d.cycling!] as [number, number]),
+                ),
+              },
+            ]
+          : []),
       ].filter((l) => l.data.length > 0),
-    [data, mode],
+    [data, mode, sport],
   );
   const option = useMemo<ChartOption>(
     () => ({

@@ -708,6 +708,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/performance/durability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Durability Progression
+         * @description Rolling fatigue resistance: 5-min and 20-min power fresh vs after 1,500 / 2,000 kJ.
+         */
+        get: operations["durability_progression_api_performance_durability_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/performance/efficiency": {
         parameters: {
             query?: never;
@@ -902,6 +922,77 @@ export interface paths {
         get: operations["sleep_stats_api_sleep_stats_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/strava/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Strava Config */
+        post: operations["strava_config_api_strava_config_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/strava/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Strava Disconnect */
+        delete: operations["strava_disconnect_api_strava_disconnect_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/strava/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Strava Status */
+        get: operations["strava_status_api_strava_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/strava/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Strava Sync
+         * @description Match Strava activities to Garmin activities by UTC start time and distance.
+         */
+        post: operations["strava_sync_api_strava_sync_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1435,6 +1526,10 @@ export interface components {
             start_time_utc: string;
             /** Steps */
             steps: number | null;
+            /** Strava Id */
+            strava_id?: number | null;
+            /** Strava Name */
+            strava_name?: string | null;
             /** Total Reps */
             total_reps: number | null;
             /** Total Sets */
@@ -1748,6 +1843,41 @@ export interface components {
             duration_s: number;
             /** Value */
             value: number;
+        };
+        /** DurabilityPoint */
+        DurabilityPoint: {
+            /** After 1500Kj 300S W */
+            after_1500kj_300s_w: number | null;
+            /** After 1500Kj 1200S W */
+            after_1500kj_1200s_w: number | null;
+            /** After 2000Kj 300S W */
+            after_2000kj_300s_w: number | null;
+            /** After 2000Kj 1200S W */
+            after_2000kj_1200s_w: number | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Fresh 300S W */
+            fresh_300s_w: number | null;
+            /** Fresh 1200S W */
+            fresh_1200s_w: number | null;
+            /** Long Rides */
+            long_rides: number;
+            /** Retention 1500Kj Pct */
+            retention_1500kj_pct: number | null;
+            /** Retention 2000Kj Pct */
+            retention_2000kj_pct: number | null;
+        };
+        /** DurabilityProgression */
+        DurabilityProgression: {
+            /** Points */
+            points: components["schemas"]["DurabilityPoint"][];
+            /** Step */
+            step: string;
+            /** Window Days */
+            window_days: number;
         };
         /**
          * GearDetail
@@ -3882,6 +4012,56 @@ export interface components {
             /** Training Load */
             training_load: number | null;
         };
+        /** StravaConfigIn */
+        StravaConfigIn: {
+            /** Client Id */
+            client_id: string;
+            /** Client Secret */
+            client_secret: string;
+        };
+        /** StravaStatus */
+        StravaStatus: {
+            /** Athlete Name */
+            athlete_name: string | null;
+            /** Authorize Url */
+            authorize_url: string | null;
+            /** Callback Url */
+            callback_url: string;
+            /** Client Id */
+            client_id: string | null;
+            /** Configured */
+            configured: boolean;
+            /** Connected */
+            connected: boolean;
+            /** Matched Count */
+            matched_count: number;
+            /** Total Activities */
+            total_activities: number;
+        };
+        /** StravaSyncIn */
+        StravaSyncIn: {
+            /**
+             * Max Pages
+             * @default 10
+             */
+            max_pages: number;
+            /**
+             * Sync Titles
+             * @default false
+             */
+            sync_titles: boolean;
+        };
+        /** StravaSyncResult */
+        StravaSyncResult: {
+            /** Already Matched */
+            already_matched: number;
+            /** Fetched */
+            fetched: number;
+            /** Matched */
+            matched: number;
+            /** Total Matched */
+            total_matched: number;
+        };
         /**
          * Streams
          * @description Aligned, downsampled series; every list has the same length (null = not recorded).
@@ -5946,6 +6126,42 @@ export interface operations {
             };
         };
     };
+    durability_progression_api_performance_durability_get: {
+        parameters: {
+            query?: {
+                /** @description Last day (default: last day with data) */
+                end?: string | null;
+                /** @description First day (default: 1 year before end) */
+                start?: string | null;
+                step?: "month" | "2weeks";
+                window_days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DurabilityProgression"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     efficiency_api_performance_efficiency_get: {
         parameters: {
             query?: {
@@ -6258,6 +6474,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SleepStats"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    strava_config_api_strava_config_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StravaConfigIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StravaStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    strava_disconnect_api_strava_disconnect_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StravaStatus"];
+                };
+            };
+        };
+    };
+    strava_status_api_strava_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StravaStatus"];
+                };
+            };
+        };
+    };
+    strava_sync_api_strava_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StravaSyncIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StravaSyncResult"];
                 };
             };
             /** @description Validation Error */

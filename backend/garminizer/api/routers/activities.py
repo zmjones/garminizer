@@ -122,6 +122,8 @@ class ActivityDetail(ActivitySummary):
     exclude_power: bool = False
     exclude_hr: bool = False
     exclude_speed: bool = False
+    strava_id: int | None = None
+    strava_name: str | None = None
     trimp: float | None
     avg_temperature_c: float | None
     avg_respiration: float | None

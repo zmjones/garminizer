@@ -109,12 +109,41 @@ class PowerProgression(Model):
     points: list[PowerProgressionPoint]
 
 
+class DurabilityPoint(Model):
+    day: date
+    long_rides: int
+    fresh_300s_w: float | None
+    after_1500kj_300s_w: float | None
+    after_2000kj_300s_w: float | None
+    fresh_1200s_w: float | None
+    after_1500kj_1200s_w: float | None
+    after_2000kj_1200s_w: float | None
+    retention_1500kj_pct: float | None
+    retention_2000kj_pct: float | None
+
+
+class DurabilityProgression(Model):
+    window_days: int
+    step: str
+    points: list[DurabilityPoint]
+
+
 LATEST_SQL = """
 SELECT
-  (SELECT vo2max_running FROM garmin.max_metric
-   WHERE day <= :end AND vo2max_running IS NOT NULL ORDER BY day DESC LIMIT 1) AS vo2max_running,
-  (SELECT vo2max_cycling FROM garmin.max_metric
-   WHERE day <= :end AND vo2max_cycling IS NOT NULL ORDER BY day DESC LIMIT 1) AS vo2max_cycling,
+  COALESCE(
+    (SELECT vo2max_running FROM garmin.max_metric
+     WHERE day <= :end AND vo2max_running IS NOT NULL ORDER BY day DESC LIMIT 1),
+    (SELECT vo2max FROM garmin.activity
+     WHERE start_time_local::date <= :end AND sport_group = 'run' AND vo2max IS NOT NULL
+     ORDER BY start_time_local DESC LIMIT 1)
+  ) AS vo2max_running,
+  COALESCE(
+    (SELECT vo2max_cycling FROM garmin.max_metric
+     WHERE day <= :end AND vo2max_cycling IS NOT NULL ORDER BY day DESC LIMIT 1),
+    (SELECT vo2max FROM garmin.activity
+     WHERE start_time_local::date <= :end AND sport_group = 'ride' AND vo2max IS NOT NULL
+     ORDER BY start_time_local DESC LIMIT 1)
+  ) AS vo2max_cycling,
   (SELECT fitness_age FROM garmin.max_metric
    WHERE day <= :end AND fitness_age IS NOT NULL ORDER BY day DESC LIMIT 1) AS fitness_age,
   (SELECT time_5k_s FROM garmin.race_prediction
@@ -141,9 +170,28 @@ def performance(session: SessionDep, rng: RangeDep) -> PerformanceSeries:
     vo2 = rows(
         session,
         """
-        SELECT day, vo2max_running AS running, vo2max_cycling AS cycling FROM garmin.max_metric
-        WHERE day BETWEEN :start AND :end
-          AND num_nonnulls(vo2max_running, vo2max_cycling) > 0
+        WITH mm AS (
+            SELECT day, vo2max_running AS running, vo2max_cycling AS cycling
+            FROM garmin.max_metric
+            WHERE day BETWEEN :start AND :end
+              AND num_nonnulls(vo2max_running, vo2max_cycling) > 0
+        ),
+        act_vo2 AS (
+            SELECT start_time_local::date AS day,
+                   AVG(CASE WHEN sport_group = 'run' THEN vo2max END)::double precision AS running,
+                   AVG(CASE WHEN sport_group = 'ride' THEN vo2max END)::double precision AS cycling
+            FROM garmin.activity
+            WHERE start_time_local::date BETWEEN :start AND :end
+              AND sport_group IN ('run', 'ride')
+              AND vo2max IS NOT NULL
+            GROUP BY start_time_local::date
+        )
+        SELECT COALESCE(mm.day, a.day) AS day,
+               round(COALESCE(mm.running, a.running)::numeric, 1)::double precision AS running,
+               round(COALESCE(mm.cycling, a.cycling)::numeric, 1)::double precision AS cycling
+        FROM mm
+        FULL OUTER JOIN act_vo2 a ON a.day = mm.day
+        WHERE num_nonnulls(COALESCE(mm.running, a.running), COALESCE(mm.cycling, a.cycling)) > 0
         ORDER BY day
         """,
         **p,
@@ -396,3 +444,85 @@ def power_progression(
         latest_weight_kg=round(latest_weight, 1) if latest_weight is not None else None,
         points=points,
     )
+
+
+def _pct(part: float | None, whole: float | None) -> float | None:
+    if part is None or whole is None or whole <= 0:
+        return None
+    return round((part / whole) * 100.0, 1)
+
+
+@router.get("/durability", response_model=DurabilityProgression)
+def durability_progression(
+    session: SessionDep,
+    rng: RangeDep,
+    window_days: Annotated[int, Query(ge=7, le=365)] = 90,
+    step: Annotated[Literal["month", "2weeks"], Query()] = "month",
+) -> DurabilityProgression:
+    """Rolling fatigue resistance: 5-min and 20-min power fresh vs after 1,500 / 2,000 kJ."""
+    lookback = rng.start - timedelta(days=window_days)
+    ride_rows = rows(
+        session,
+        """
+        SELECT a.start_time_local::date AS day,
+               a.best_300s_after_1500kj_w AS f15_300,
+               a.best_1200s_after_1500kj_w AS f15_1200,
+               a.best_300s_after_2000kj_w AS f20_300,
+               a.best_1200s_after_2000kj_w AS f20_1200,
+               MAX(CASE WHEN b.duration_s = 300 THEN b.value END) AS fresh_300,
+               MAX(CASE WHEN b.duration_s = 1200 THEN b.value END) AS fresh_1200
+        FROM garmin.activity a
+        LEFT JOIN garmin.activity_best_effort b
+          ON b.activity_id = a.activity_id AND b.metric = 'power' AND b.duration_s IN (300, 1200)
+        WHERE a.sport_group = 'ride'
+          AND NOT a.exclude_power
+          AND a.start_time_local::date BETWEEN :lookback AND :end
+        GROUP BY a.activity_id, a.start_time_local::date,
+                 a.best_300s_after_1500kj_w, a.best_1200s_after_1500kj_w,
+                 a.best_300s_after_2000kj_w, a.best_1200s_after_2000kj_w
+        ORDER BY day
+        """,
+        lookback=lookback,
+        end=rng.end,
+    )
+    by_day: dict[date, list[dict[str, Any]]] = defaultdict(list)
+    for r in ride_rows:
+        by_day[r["day"]].append(r)
+    days_sorted = sorted(by_day)
+
+    def _max_field(items: list[dict[str, Any]], key: str) -> float | None:
+        vals = [float(x[key]) for x in items if x.get(key) is not None]
+        return round(max(vals), 1) if vals else None
+
+    points: list[DurabilityPoint] = []
+    for step_day in _step_dates(rng.start, rng.end, step):
+        win_start = step_day - timedelta(days=window_days - 1)
+        lo = bisect_right(days_sorted, win_start - timedelta(days=1))
+        hi = bisect_right(days_sorted, step_day)
+        items = [r for d in days_sorted[lo:hi] for r in by_day[d]]
+        long_rides = sum(1 for r in items if r.get("f15_300") is not None)
+        if not items:
+            continue
+        f300 = _max_field(items, "fresh_300")
+        a15_300 = _max_field(items, "f15_300")
+        a20_300 = _max_field(items, "f20_300")
+        f1200 = _max_field(items, "fresh_1200")
+        a15_1200 = _max_field(items, "f15_1200")
+        a20_1200 = _max_field(items, "f20_1200")
+        if a15_300 is None and a20_300 is None and f300 is None:
+            continue
+        points.append(
+            DurabilityPoint(
+                day=step_day,
+                long_rides=long_rides,
+                fresh_300s_w=f300,
+                after_1500kj_300s_w=a15_300,
+                after_2000kj_300s_w=a20_300,
+                fresh_1200s_w=f1200,
+                after_1500kj_1200s_w=a15_1200,
+                after_2000kj_1200s_w=a20_1200,
+                retention_1500kj_pct=_pct(a15_300, f300),
+                retention_2000kj_pct=_pct(a20_300, f300),
+            )
+        )
+    return DurabilityProgression(window_days=window_days, step=step, points=points)

@@ -50,8 +50,8 @@ describe("resolvePageFilters", () => {
     expect(f.query).toEqual(f.dates);
   });
 
-  it("falls back to the page's default sport (records: run)", () => {
-    expect(resolvePageFilters({}, navItemFor("/records"), meta).sport).toBe("run");
+  it("falls back to the page's default sport (records: ride)", () => {
+    expect(resolvePageFilters({}, navItemFor("/records"), meta).sport).toBe("ride");
     expect(resolvePageFilters({ sport: "swim" }, navItemFor("/records"), meta).sport).toBe("swim");
   });
 

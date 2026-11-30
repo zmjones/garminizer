@@ -14,6 +14,7 @@ import { useMemo, useState } from "react";
 import { api, type Schemas } from "@/api/client";
 import { Chart, type ChartOption } from "@/components/Chart";
 import { ConnectForm } from "@/components/ConnectForm";
+import { StravaCard } from "./StravaCard";
 import {
   Card,
   EmptyState,
@@ -401,6 +402,7 @@ export default function SyncPage() {
               <Coverage isDemo={data.is_demo} />
             </div>
             {!data.is_demo && <Progress cursors={data.cursors} />}
+            {!data.is_demo && <StravaCard />}
             <Profile />
             {data.recent_errors.length > 0 && (
               <Card

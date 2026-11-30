@@ -27,7 +27,7 @@ COOKIE = "garminizer_session"
 MAX_AGE_S = 30 * 24 * 3600
 CSRF_HEADER = "x-requested-with"
 CSRF_VALUE = "garminizer"
-PUBLIC_PATHS = ("/api/health", "/api/auth/")
+PUBLIC_PATHS = ("/api/health", "/api/auth/", "/api/strava/callback")
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOGIN_ATTEMPTS, LOGIN_WINDOW_S = 5, 60.0
 

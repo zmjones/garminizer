@@ -17,10 +17,10 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from garminizer import models as m
-from garminizer.analytics import FloatArray, curves, geo, load, physio, series
+from garminizer.analytics import FloatArray, curves, cycling, geo, load, physio, series
 from garminizer.sports import DISTANCE_GROUPS
 
-ANALYTICS_VERSION = 2
+ANALYTICS_VERSION = 3
 TILE_ZOOM = 14
 TRACK_MAX_POINTS = 600
 _SAMPLE_COLS = (
@@ -69,13 +69,36 @@ class AthleteParams:
         else:
             floors = tuple(round(hr_max * p) for p in (0.5, 0.6, 0.7, 0.8, 0.9))
         sex = "female" if a and (a.gender or "").upper().startswith("F") else "male"
+        ftp_w = float(a.ftp_w) if a and a.ftp_w else _estimated_cp_ftp(session)
         return cls(
             hr_rest=hr_rest,
             hr_max=max(hr_max, hr_rest + 20),
             hr_floors=floors,
-            ftp_w=float(a.ftp_w) if a and a.ftp_w else None,
+            ftp_w=ftp_w,
             sex=sex,
         )
+
+
+def _estimated_cp_ftp(session: Session) -> float | None:
+    """Fallback threshold (W) from modeled CP (or 95% of 20-min MMP) when athlete.ftp_w is unset."""
+    mmp_rows = session.execute(
+        select(m.ActivityBestEffort.duration_s, func.max(m.ActivityBestEffort.value))
+        .join(m.Activity, m.Activity.activity_id == m.ActivityBestEffort.activity_id)
+        .where(
+            m.Activity.sport_group == "ride",
+            m.Activity.exclude_power.is_(False),
+            m.ActivityBestEffort.metric == "power",
+            m.ActivityBestEffort.duration_s.between(120, 1200),
+        )
+        .group_by(m.ActivityBestEffort.duration_s)
+    ).all()
+    mmp = {int(d): float(v) for d, v in mmp_rows if v is not None}
+    fit = cycling.fit_cp_wprime(mmp)
+    if fit is not None:
+        return fit.cp_w
+    if 1200 in mmp and mmp[1200] > 50:
+        return round(mmp[1200] * 0.95, 1)
+    return None
 
 
 @dataclass
@@ -248,15 +271,35 @@ def _power_summary(
     activity: m.Activity, s: dict[str, FloatArray], p: AthleteParams
 ) -> dict[str, Any]:
     if activity.exclude_power or not _has(s["power_w"]) or np.nanmax(s["power_w"]) <= 0:
-        return {}
+        return {
+            "best_300s_after_1500kj_w": None,
+            "best_1200s_after_1500kj_w": None,
+            "best_300s_after_2000kj_w": None,
+            "best_1200s_after_2000kj_w": None,
+        }
     cleaned = curves.clean_power(s["power_w"])
     if not _has(cleaned):
-        return {}
+        return {
+            "best_300s_after_1500kj_w": None,
+            "best_1200s_after_1500kj_w": None,
+            "best_300s_after_2000kj_w": None,
+            "best_1200s_after_2000kj_w": None,
+        }
     p1hz = curves.resample_1hz(s["t_s"], cleaned)
+    dur_map = {
+        sp.after_kj: sp for sp in cycling.durability_splits(p1hz, thresholds_kj=(1500, 2000))
+    }
+    s1500 = dur_map.get(1500)
+    s2000 = dur_map.get(2000)
+    out: dict[str, Any] = {
+        "best_300s_after_1500kj_w": s1500.best_300s_w if s1500 else None,
+        "best_1200s_after_1500kj_w": s1500.best_1200s_w if s1500 else None,
+        "best_300s_after_2000kj_w": s2000.best_300s_w if s2000 else None,
+        "best_1200s_after_2000kj_w": s2000.best_1200s_w if s2000 else None,
+    }
     np_w = physio.normalized_power(p1hz)
     if np_w is None:
-        return {}
-    out: dict[str, Any] = {}
+        return out
     if activity.normalized_power_w is None:
         out["normalized_power_w"] = round(np_w, 1)
     if p.ftp_w:
@@ -312,6 +355,11 @@ def process_activity(
         m.ActivitySplit,
     ):
         session.execute(delete(table).where(table.activity_id == aid))
+    session.execute(
+        delete(m.ActivityZone).where(
+            m.ActivityZone.activity_id == aid, m.ActivityZone.kind == "power"
+        )
+    )
     values: dict[str, Any] = {"analytics_version": ANALYTICS_VERSION}
     group = activity.sport_group
     ex_power = bool(activity.exclude_power)
