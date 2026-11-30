@@ -13,6 +13,9 @@ from garminizer.analytics.curves import (
     STANDARD_DISTANCES_M,
     STANDARD_DURATIONS_S,
     best_distance_times,
+    clean_hr,
+    clean_power,
+    clean_speed,
     mean_max,
     resample_1hz,
 )
@@ -164,3 +167,58 @@ def test_best_distance_times_edge_cases() -> None:
     assert got == pytest.approx({400: 10.0, 800: 30.0}, rel=1e-12)
     with pytest.raises(ValueError):
         best_distance_times([0, 1], [0, 1], targets_m=(0,))
+
+
+# --- spike cleaning ---------------------------------------------------------------------------
+
+
+def test_clean_power_rejects_spikes_and_stuck_high_packets() -> None:
+    # Steady 250 W ride with a 1 s 2400 W spike and a 6 s stuck 1850 W packet.
+    p = np.full(30, 250.0)
+    p[5] = 2400.0  # exceeds max_w
+    p[10] = 1650.0  # unsupported isolated spike
+    p[15:21] = 1850.0  # stuck-high packet (6 identical readings >= 600 W)
+    cleaned = clean_power(p)
+    assert np.isnan(cleaned[5])
+    assert np.isnan(cleaned[10])
+    assert np.isnan(cleaned[15:21]).all()
+    assert np.nanmax(cleaned) == pytest.approx(250.0)
+
+
+def test_clean_power_preserves_legitimate_sprint() -> None:
+    # Realistic 6 s sprint with natural variance stays intact.
+    p = np.array([220.0] * 6 + [980.0, 1140.0, 1210.0, 1185.0, 1120.0, 1010.0] + [240.0] * 6)
+    cleaned = clean_power(p)
+    assert np.isfinite(cleaned).all()
+    assert np.max(cleaned) == pytest.approx(1210.0)
+
+
+def test_clean_hr_rejects_strap_lockon_and_single_sample_spike() -> None:
+    hr = np.full(20, 150.0)
+    hr[4] = 240.0  # above max_bpm
+    hr[10] = 195.0  # 1-sample +45 bpm spike
+    cleaned = clean_hr(hr, max_bpm=210.0)
+    assert np.isnan(cleaned[4])
+    assert np.isnan(cleaned[10])
+    assert np.nanmax(cleaned) == pytest.approx(150.0)
+
+
+def test_clean_hr_preserves_sustained_effort() -> None:
+    hr = np.array([145.0] * 6 + [175.0, 178.0, 180.0, 181.0, 182.0, 180.0] + [150.0] * 6)
+    cleaned = clean_hr(hr, max_bpm=210.0)
+    assert np.isfinite(cleaned).all()
+    assert np.max(cleaned) == pytest.approx(182.0)
+
+
+def test_clean_speed_rejects_gps_teleport_and_preserves_fast_descent() -> None:
+    # Fast cycling descent at ~20 m/s (72 km/h) with one 50 m/s GPS teleport and one 31 m/s jump.
+    spd = np.full(20, 10.0)
+    spd[5] = 50.0  # exceeds cycling ceiling (33.5 m/s)
+    spd[12] = 25.0  # 1-sample +15 m/s teleport
+    cleaned = clean_speed(spd, sport_group="ride")
+    assert np.isnan(cleaned[5])
+    assert np.isnan(cleaned[12])
+    # Sustained descent at 22 m/s is preserved for cycling, rejected for running.
+    descent = np.array([12.0] * 5 + [21.0, 22.0, 22.5, 22.0, 21.5] + [12.0] * 5)
+    assert np.isfinite(clean_speed(descent, sport_group="ride")).all()
+    assert np.isnan(clean_speed(descent, sport_group="run")[5:10]).all()

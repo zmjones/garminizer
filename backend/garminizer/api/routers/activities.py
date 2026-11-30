@@ -16,7 +16,7 @@ from garminizer.api.activity_sql import (
     ActivityFilterDep,
     moving_time,
 )
-from garminizer.api.deps import RangeDep, SessionDep, one, rows
+from garminizer.api.deps import ClockDep, RangeDep, SessionDep, one, rows
 from garminizer.api.schemas import ActivitySummary, Model
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
@@ -118,6 +118,9 @@ class ActivityDetail(ActivitySummary):
     max_power_w: float | None
     training_stress_score: float | None
     intensity_factor: float | None
+    exclude_power: bool = False
+    exclude_hr: bool = False
+    exclude_speed: bool = False
     trimp: float | None
     avg_temperature_c: float | None
     avg_respiration: float | None
@@ -285,6 +288,52 @@ def _col(values: list[Any]) -> np.ndarray[Any, np.dtype[np.float64]]:
 
 def _out(a: np.ndarray[Any, Any], idx: np.ndarray[Any, Any], nd: int) -> list[float | None]:
     return [None if not np.isfinite(v) else round(float(v), nd) for v in a[idx]]
+
+
+class ActivityExclusions(Model):
+    activity_id: int
+    exclude_power: bool
+    exclude_hr: bool
+    exclude_speed: bool
+
+
+class ActivityExclusionsPatch(Model):
+    exclude_power: bool | None = None
+    exclude_hr: bool | None = None
+    exclude_speed: bool | None = None
+
+
+@router.patch("/{activity_id}/exclusions", response_model=ActivityExclusions)
+def patch_activity_exclusions(
+    activity_id: int,
+    body: ActivityExclusionsPatch,
+    session: SessionDep,
+    clock: ClockDep,
+) -> ActivityExclusions:
+    """Toggle per-activity outlier exclusions and recompute derived curves/load."""
+    from garminizer import models as m  # noqa: PLC0415
+    from garminizer.analytics import pipeline  # noqa: PLC0415
+
+    activity = session.get(m.Activity, activity_id)
+    if activity is None:
+        raise HTTPException(status_code=404, detail="activity not found")
+    if body.exclude_power is not None:
+        activity.exclude_power = body.exclude_power
+    if body.exclude_hr is not None:
+        activity.exclude_hr = body.exclude_hr
+    if body.exclude_speed is not None:
+        activity.exclude_speed = body.exclude_speed
+    session.flush()
+    params = pipeline.AthleteParams.from_db(session)
+    pipeline.process_activity(session, activity, params, pipeline.PipelineReport())
+    pipeline.refresh_daily_load(session, params, clock.today())
+    session.commit()
+    return ActivityExclusions(
+        activity_id=activity.activity_id,
+        exclude_power=activity.exclude_power,
+        exclude_hr=activity.exclude_hr,
+        exclude_speed=activity.exclude_speed,
+    )
 
 
 @router.get("/{activity_id}/streams", response_model=Streams)

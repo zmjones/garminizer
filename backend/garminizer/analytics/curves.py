@@ -18,6 +18,150 @@ STANDARD_DISTANCES_M: tuple[float, ...] = (
     400, 1000, 1609.344, 5000, 10000, 15000, 21097.5, 30000, 42195,
 )  # fmt: skip
 
+# Upper physical speed limits (m/s) per sport group for GPS glitch rejection.
+SPORT_MAX_SPEED_MPS: dict[str, float] = {
+    "ride": 33.5,  # ~120 km/h
+    "run": 12.5,  # 45 km/h
+    "walk": 6.0,
+    "hike": 8.0,
+    "swim": 3.5,
+    "winter": 40.0,
+    "water": 25.0,
+}
+DEFAULT_MAX_SPEED_MPS = 25.0
+
+
+def _local_median(values: FloatArray, half_window: int = 5) -> FloatArray:
+    """Rolling median over [i - half_window, i + half_window] ignoring NaN."""
+    n = values.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    win = 2 * half_window + 1
+    padded = np.pad(values, half_window, mode="constant", constant_values=np.nan)
+    views = np.lib.stride_tricks.sliding_window_view(padded, win)
+    # Suppress warnings on all-NaN windows by falling back to NaN where count == 0.
+    valid = np.isfinite(views).any(axis=1)
+    out = np.full(n, np.nan, dtype=np.float64)
+    if valid.any():
+        out[valid] = np.nanmedian(views[valid], axis=1)
+    return out
+
+
+def _neighbor_support(values: FloatArray, threshold: FloatArray, radius: int = 2) -> np.ndarray:
+    """Count finite samples in [i - radius, i + radius] >= threshold[i] (including i)."""
+    n = values.size
+    counts = np.zeros(n, dtype=np.int32)
+    for shift in range(-radius, radius + 1):
+        if shift == 0:
+            shifted = values
+        elif shift < 0:
+            shifted = np.concatenate((np.full(-shift, np.nan), values[:shift]))
+        else:
+            shifted = np.concatenate((values[shift:], np.full(shift, np.nan)))
+        counts += np.isfinite(shifted) & (shifted >= threshold)
+    return counts
+
+
+def clean_power(
+    values: ArrayLike,
+    *,
+    max_w: float = 2000.0,
+    stuck_min_w: float = 600.0,
+    stuck_run: int = 4,
+    spike_jump_w: float = 900.0,
+) -> FloatArray:
+    """Reject power-meter spikes and frozen high-wattage packets (set to NaN).
+
+    Removes:
+    - negative readings or values above ``max_w``;
+    - constant stuck-high runs (spread <= 1 W for >= ``stuck_run`` consecutive samples at
+      >= ``stuck_min_w``), typical of ANT+/BLE power meter lock-ups;
+    - isolated 1-2 sample spikes jumping > ``spike_jump_w`` above local median without
+      neighboring support (real sprints ramp across multiple samples).
+    """
+    x = np.asarray(values, dtype=np.float64).ravel().copy()
+    if x.size == 0:
+        return x
+    bad = ~np.isfinite(x) | (x < 0.0) | (x > max_w)
+    x[bad] = np.nan
+
+    # Detect frozen/stuck high-power packets (exact or <= 1 W spread for stuck_run+ samples).
+    if x.size >= stuck_run:
+        i = 0
+        n = x.size
+        while i < n:
+            v = x[i]
+            if not math.isfinite(v) or v < stuck_min_w:
+                i += 1
+                continue
+            j = i + 1
+            while j < n and math.isfinite(x[j]) and abs(x[j] - v) <= 1.0:
+                j += 1
+            if j - i >= stuck_run:
+                x[i:j] = np.nan
+            i = j
+
+    # Reject unsupported isolated spikes (1-2 samples jumping far above surrounding median).
+    if x.size >= 5:
+        med = _local_median(x, half_window=5)
+        high = np.isfinite(x) & np.isfinite(med) & (x > np.maximum(1100.0, med + spike_jump_w))
+        if high.any():
+            support = _neighbor_support(x, x * 0.75, radius=2)
+            x[high & (support < 3)] = np.nan
+    return x
+
+
+def clean_hr(
+    values: ArrayLike,
+    *,
+    min_bpm: float = 30.0,
+    max_bpm: float = 215.0,
+    max_spike_bpm: float = 25.0,
+) -> FloatArray:
+    """Reject physiologically impossible heart-rate readings and isolated strap spikes."""
+    x = np.asarray(values, dtype=np.float64).ravel().copy()
+    if x.size == 0:
+        return x
+    bad = ~np.isfinite(x) | (x < min_bpm) | (x > max_bpm)
+    x[bad] = np.nan
+    if x.size >= 5:
+        med = _local_median(x, half_window=5)
+        spike = np.isfinite(x) & np.isfinite(med) & (np.abs(x - med) > max_spike_bpm)
+        if spike.any():
+            # Keep sustained transitions (where >= 3 samples in +/-2 share the new level).
+            support = _neighbor_support(x, x - 8.0, radius=2)
+            x[spike & (x > med) & (support < 3)] = np.nan
+            drop_support = _neighbor_support(-x, -(x + 8.0), radius=2)
+            x[spike & (x < med) & (drop_support < 3)] = np.nan
+    return x
+
+
+def clean_speed(
+    values: ArrayLike,
+    *,
+    sport_group: str = "ride",
+    max_mps: float | None = None,
+    max_spike_mps: float = 10.0,
+) -> FloatArray:
+    """Reject GPS speed teleports and sport-impossible speeds."""
+    x = np.asarray(values, dtype=np.float64).ravel().copy()
+    if x.size == 0:
+        return x
+    cap = (
+        max_mps
+        if max_mps is not None
+        else SPORT_MAX_SPEED_MPS.get(sport_group, DEFAULT_MAX_SPEED_MPS)
+    )
+    bad = ~np.isfinite(x) | (x < 0.0) | (x > cap)
+    x[bad] = np.nan
+    if x.size >= 5:
+        med = _local_median(x, half_window=5)
+        spike = np.isfinite(x) & np.isfinite(med) & ((x - med) > max_spike_mps)
+        if spike.any():
+            support = _neighbor_support(x, x * 0.85, radius=2)
+            x[spike & (support < 3)] = np.nan
+    return x
+
 
 def resample_1hz(t_s: ArrayLike, values: ArrayLike, max_gap_s: float = 10.0) -> FloatArray:
     """Linearly interpolate ``values`` onto a 1 s grid.

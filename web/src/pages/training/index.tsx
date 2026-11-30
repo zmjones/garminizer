@@ -1,7 +1,8 @@
 import { CircleCheck } from "lucide-react";
+import { useState } from "react";
 import { api, type Schemas } from "@/api/client";
 import { usePageFilters } from "@/app/pageFilters";
-import { Delta, PageHeader, QueryState, Sparkline, StatTile } from "@/components/ui";
+import { Delta, PageHeader, QueryState, Segmented, Sparkline, StatTile } from "@/components/ui";
 import { DASH, fmtDate, fmtDelta, fmtNumber, signed } from "@/lib/format";
 import { useMode } from "@/lib/preferences";
 import { addDays } from "@/lib/range";
@@ -86,12 +87,34 @@ function LoadTiles({ data, status }: { data: LoadPoint[]; status: StatusPoint[] 
   );
 }
 
+type LoadSource = "auto" | "power" | "power_first";
+const LOAD_SOURCE_KEY = "garminizer.loadSource";
+
+function readLoadSource(): LoadSource {
+  try {
+    const v = window.localStorage.getItem(LOAD_SOURCE_KEY);
+    if (v === "auto" || v === "power" || v === "power_first") return v;
+  } catch {
+    // ignore storage errors
+  }
+  return "auto";
+}
+
 export default function TrainingPage() {
   const range = usePageFilters();
+  const [source, setSourceState] = useState<LoadSource>(readLoadSource);
+  const setSource = (next: LoadSource) => {
+    setSourceState(next);
+    try {
+      window.localStorage.setItem(LOAD_SOURCE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const load = api.useQuery(
     "get",
     "/api/training/load",
-    { params: { query: range.dates } },
+    { params: { query: { ...range.dates, source } } },
     range.options,
   );
   const status = api.useQuery(
@@ -110,7 +133,19 @@ export default function TrainingPage() {
             ? ` · volume, intensity and effects for ${sportLabel(range.sport).toLowerCase()}`
             : ""
         }`}
-      />
+      >
+        <Segmented
+          size="sm"
+          label="Training load source"
+          value={source}
+          onChange={setSource}
+          options={[
+            { value: "auto", label: "Garmin / HR" },
+            { value: "power", label: "Power only" },
+            { value: "power_first", label: "Power first" },
+          ]}
+        />
+      </PageHeader>
       <div className="flex flex-col gap-5">
         <QueryState queries={[load, status]} height={104}>
           {([l, st]) => <LoadTiles data={l} status={st} />}

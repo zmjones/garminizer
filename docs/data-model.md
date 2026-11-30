@@ -169,6 +169,9 @@ One row per recorded activity (summary values).
 | is_manual | boolean | no |  |
 | is_favorite | boolean | no |  |
 | has_samples | boolean | no | True when per-second samples were ingested |
+| exclude_power | boolean | no | Exclude power from curves, records, zones and power training load |
+| exclude_hr | boolean | no | Exclude heart rate from curves, records, zones and HR training load |
+| exclude_speed | boolean | no | Exclude speed and distance stream from curves and distance records |
 | aerobic_decoupling_pct | real | yes | Pa:HR drift first vs second half (computed by Garminizer) |
 | efficiency_factor | real | yes | Output per heartbeat: (m/min or W) / bpm (computed by Garminizer) |
 | analytics_version | smallint | no | Version of the analytics that processed this activity |

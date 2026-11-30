@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date
+import math
+from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
+import numpy as np
 from fastapi import APIRouter, Query
 
+from garminizer.analytics import load as load_math
 from garminizer.api.activity_sql import ActivityFilterDep, sport_only
 from garminizer.api.deps import RangeDep, SessionDep, SportDep, rows
 from garminizer.api.schemas import Model
@@ -14,7 +17,17 @@ from garminizer.api.schemas import Model
 router = APIRouter(prefix="/api/training", tags=["training"])
 
 Period = Literal["week", "month"]
+LoadSource = Literal["auto", "power", "power_first"]
 PeriodQuery = Annotated[Period, Query(description="Bucket size (ISO week or calendar month)")]
+LoadSourceQuery = Annotated[
+    LoadSource,
+    Query(
+        description=(
+            "Training load source: auto (Garmin load / TRIMP), power (power TSS only), "
+            "or power_first (power TSS with Garmin/TRIMP fallback)."
+        )
+    ),
+]
 VOLUME_VIEWS: dict[str, tuple[str, str]] = {
     "week": ("garmin.weekly_volume", "week"),
     "month": ("garmin.monthly_volume", "month"),
@@ -98,9 +111,76 @@ class TrainingEffects(Model):
     labels: list[TrainingEffectLabel]
 
 
+def _compute_load_series(
+    session: SessionDep, rng: RangeDep, source: Literal["power", "power_first"]
+) -> list[TrainingLoadPoint]:
+    if source == "power":
+        load_expr = "CASE WHEN NOT exclude_power THEN training_stress_score END"
+        having = "COALESCE(SUM(CASE WHEN NOT exclude_power THEN training_stress_score END), 0) > 0"
+    else:
+        load_expr = (
+            "COALESCE("
+            "CASE WHEN NOT exclude_power THEN training_stress_score END, "
+            "CASE WHEN NOT exclude_hr THEN COALESCE(training_load, trimp) END)"
+        )
+        having = "TRUE"
+    data = rows(
+        session,
+        f"""
+        SELECT start_time_local::date AS day,
+               COALESCE(SUM({load_expr}), 0)::double precision AS load,
+               COALESCE(SUM(CASE WHEN NOT exclude_hr THEN trimp END), 0)::double precision AS trimp,
+               COUNT(*)::int AS activities
+        FROM garmin.activity
+        WHERE start_time_local::date <= :end
+        GROUP BY start_time_local::date
+        HAVING {having}
+        ORDER BY day
+        """,  # noqa: S608 - fixed SQL expressions
+        end=rng.end,
+    )
+    if not data:
+        return []
+    by_day = {r["day"]: (float(r["load"]), float(r["trimp"]), int(r["activities"])) for r in data}
+    first = min(by_day)
+    last = max([*by_day, rng.end])
+    days = [first + timedelta(days=i) for i in range((last - first).days + 1)]
+    loads = np.array([by_day.get(d, (0.0, 0.0, 0))[0] for d in days], dtype=np.float64)
+    ctl, atl, tsb = load_math.pmc(loads)
+    ratio = load_math.acwr(loads)
+    mono, strain = load_math.monotony_strain(loads)
+
+    def fin(v: float) -> float | None:
+        return None if not math.isfinite(v) else round(v, 3)
+
+    out: list[TrainingLoadPoint] = []
+    for i, d in enumerate(days):
+        if rng.start <= d <= rng.end:
+            _, trimp_v, acts = by_day.get(d, (0.0, 0.0, 0))
+            out.append(
+                TrainingLoadPoint(
+                    day=d,
+                    load=round(float(loads[i]), 1),
+                    trimp=round(trimp_v, 1),
+                    activities=acts,
+                    ctl=round(float(ctl[i]), 2),
+                    atl=round(float(atl[i]), 2),
+                    tsb=round(float(tsb[i]), 2),
+                    acwr=fin(float(ratio[i])),
+                    monotony=fin(float(mono[i])),
+                    strain=fin(float(strain[i])),
+                )
+            )
+    return out
+
+
 @router.get("/load", response_model=list[TrainingLoadPoint])
-def training_load(session: SessionDep, rng: RangeDep) -> list[TrainingLoadPoint]:
+def training_load(
+    session: SessionDep, rng: RangeDep, source: LoadSourceQuery = "auto"
+) -> list[TrainingLoadPoint]:
     """Daily load with fitness (CTL), fatigue (ATL), form (TSB), ACWR, monotony and strain."""
+    if source != "auto":
+        return _compute_load_series(session, rng, source)
     data = rows(
         session,
         """

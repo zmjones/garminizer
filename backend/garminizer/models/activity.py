@@ -89,6 +89,18 @@ class Activity(Base):
     has_samples: Mapped[bool] = mapped_column(
         server_default="false", comment="True when per-second samples were ingested"
     )
+    exclude_power: Mapped[bool] = mapped_column(
+        server_default="false",
+        comment="Exclude power from curves, records, zones and power training load",
+    )
+    exclude_hr: Mapped[bool] = mapped_column(
+        server_default="false",
+        comment="Exclude heart rate from curves, records, zones and HR training load",
+    )
+    exclude_speed: Mapped[bool] = mapped_column(
+        server_default="false",
+        comment="Exclude speed and distance stream from curves and distance records",
+    )
     aerobic_decoupling_pct: Mapped[Real | None] = mapped_column(
         comment="Pa:HR drift first vs second half (computed by Garminizer)"
     )

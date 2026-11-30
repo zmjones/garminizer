@@ -12,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import { api } from "@/api/client";
+import { api, queryClient } from "@/api/client";
 import { Chart, type ChartOption } from "@/components/Chart";
 import { MapView } from "@/components/MapView";
 import { SportBadge } from "@/components/SportIcon";
@@ -544,6 +544,57 @@ function Facts({ d }: { d: Detail }) {
   );
 }
 
+function DataHygieneCard({ d }: { d: Detail }) {
+  const mut = api.useMutation("patch", "/api/activities/{activity_id}/exclusions", {
+    onSuccess: () => {
+      void queryClient.invalidateQueries();
+    },
+  });
+  const toggle = (field: "exclude_power" | "exclude_hr" | "exclude_speed", next: boolean) => {
+    mut.mutate({
+      params: { path: { activity_id: d.activity_id } },
+      body: { [field]: next },
+    });
+  };
+  const items: {
+    field: "exclude_power" | "exclude_hr" | "exclude_speed";
+    label: string;
+    active: boolean;
+  }[] = [
+    { field: "exclude_power", label: "Power", active: Boolean(d.exclude_power) },
+    { field: "exclude_hr", label: "Heart rate", active: Boolean(d.exclude_hr) },
+    { field: "exclude_speed", label: "Speed / GPS", active: Boolean(d.exclude_speed) },
+  ];
+  return (
+    <Card
+      title="Data hygiene"
+      subtitle="Exclude corrupted streams from curves, records, and training load"
+    >
+      <div className="flex flex-wrap gap-2">
+        {items.map((item) => (
+          <button
+            key={item.field}
+            type="button"
+            disabled={mut.isPending}
+            aria-pressed={item.active}
+            onClick={() => toggle(item.field, !item.active)}
+            className={`rounded-control border px-2.5 py-1.5 text-xs font-medium transition ${
+              item.active
+                ? "border-accent bg-accent/15 text-ink"
+                : "border-line bg-surface-2 text-ink-2 hover:text-ink"
+            } disabled:opacity-50`}
+          >
+            {item.active ? `Excluded: ${item.label}` : `Exclude ${item.label}`}
+          </button>
+        ))}
+      </div>
+      {mut.isPending && (
+        <p className="mt-2 text-xs text-ink-3">Recomputing curves and training load…</p>
+      )}
+    </Card>
+  );
+}
+
 export default function ActivityPage() {
   const { activityId } = useParams({ from: "/activities/$activityId" });
   const id = Number(activityId);
@@ -737,6 +788,7 @@ export default function ActivityPage() {
         </div>
         <div className="flex flex-col gap-5 xl:col-span-2">
           <Facts d={d} />
+          <DataHygieneCard d={d} />
           <Zones d={d} />
           <SplitsTable d={d} />
           <LapsTable d={d} />

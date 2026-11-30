@@ -20,7 +20,7 @@ from garminizer import models as m
 from garminizer.analytics import FloatArray, curves, geo, load, physio, series
 from garminizer.sports import DISTANCE_GROUPS
 
-ANALYTICS_VERSION = 1
+ANALYTICS_VERSION = 2
 TILE_ZOOM = 14
 TRACK_MAX_POINTS = 600
 _SAMPLE_COLS = (
@@ -47,11 +47,21 @@ class AthleteParams:
     @classmethod
     def from_db(cls, session: Session) -> AthleteParams:
         a = session.scalar(select(m.Athlete))
-        observed_max = session.scalar(select(func.max(m.Activity.max_hr)))
+        observed_p98 = session.scalar(
+            select(func.percentile_cont(0.98).within_group(m.Activity.max_hr)).where(
+                m.Activity.exclude_hr.is_(False),
+                m.Activity.max_hr.is_not(None),
+                m.Activity.max_hr <= 220,
+            )
+        )
         median_rhr = session.scalar(
             select(func.percentile_cont(0.5).within_group(m.DailySummary.resting_hr))
         )
-        hr_max = float((a.max_hr if a and a.max_hr else None) or observed_max or 190)
+        hr_max = float(
+            (a.max_hr if a and a.max_hr else None)
+            or (min(float(observed_p98), 215.0) if observed_p98 else None)
+            or 190
+        )
         hr_rest = float((a.resting_hr if a and a.resting_hr else None) or median_rhr or 60)
         floors: tuple[float, ...]
         if a and a.hr_zones and len(a.hr_zones) >= 5:
@@ -103,15 +113,31 @@ def _dt(t: FloatArray) -> FloatArray:
     return np.clip(np.nan_to_num(d, nan=1.0), 0, 10)
 
 
-def _best_efforts(aid: int, s: dict[str, FloatArray], group: str) -> list[dict[str, Any]]:
+def _best_efforts(
+    aid: int,
+    s: dict[str, FloatArray],
+    group: str,
+    p: AthleteParams,
+    *,
+    exclude_power: bool = False,
+    exclude_hr: bool = False,
+    exclude_speed: bool = False,
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     metrics: list[tuple[str, FloatArray]] = []
-    if _has(s["hr"]):
-        metrics.append(("hr", s["hr"]))
-    if group in DISTANCE_GROUPS and _has(s["speed_mps"]):
-        metrics.append(("speed", s["speed_mps"]))
-    if _has(s["power_w"]) and np.nanmax(s["power_w"]) > 0:
-        metrics.append(("power", s["power_w"]))
+    hr_cap = min(220.0, p.hr_max + 5.0)
+    if not exclude_hr and _has(s["hr"]):
+        cleaned_hr = curves.clean_hr(s["hr"], max_bpm=hr_cap)
+        if _has(cleaned_hr):
+            metrics.append(("hr", cleaned_hr))
+    if not exclude_speed and group in DISTANCE_GROUPS and _has(s["speed_mps"]):
+        cleaned_speed = curves.clean_speed(s["speed_mps"], sport_group=group)
+        if _has(cleaned_speed):
+            metrics.append(("speed", cleaned_speed))
+    if not exclude_power and _has(s["power_w"]) and np.nanmax(s["power_w"]) > 0:
+        cleaned_power = curves.clean_power(s["power_w"])
+        if _has(cleaned_power) and np.nanmax(cleaned_power) > 0:
+            metrics.append(("power", cleaned_power))
     for name, values in metrics:
         resampled = curves.resample_1hz(s["t_s"], values)
         for duration, value in curves.mean_max(resampled).items():
@@ -165,34 +191,112 @@ def _splits(aid: int, s: dict[str, FloatArray]) -> list[dict[str, Any]]:
 
 
 def _zones(
-    session: Session, aid: int, s: dict[str, FloatArray], p: AthleteParams, group: str
+    session: Session,
+    aid: int,
+    s: dict[str, FloatArray],
+    p: AthleteParams,
+    group: str,
+    *,
+    exclude_power: bool = False,
+    exclude_hr: bool = False,
 ) -> list[dict[str, Any]]:
     existing = set(
         session.scalars(select(m.ActivityZone.kind).where(m.ActivityZone.activity_id == aid))
     )
     rows: list[dict[str, Any]] = []
     dt = _dt(s["t_s"])
-    if "hr" not in existing and _has(s["hr"]):
-        secs = physio.hr_zone_seconds(s["hr"], dt, p.hr_floors)
-        secs[1] += secs[0]  # time below zone 1 counts as zone 1 (Garmin shows 5 zones)
-        for zone, (sec, low) in enumerate(zip(secs[1:], p.hr_floors, strict=True), start=1):
-            rows.append(
-                {"activity_id": aid, "kind": "hr", "zone": zone, "seconds": sec, "low_value": low}
-            )
-    if "power" not in existing and p.ftp_w and group == "ride" and _has(s["power_w"]):
-        floors = [p.ftp_w * f for f in (0.0001, 0.55, 0.75, 0.90, 1.05, 1.20, 1.50)]
-        secs = physio.hr_zone_seconds(s["power_w"], dt, floors)
-        for zone, (sec, low) in enumerate(zip(secs[1:], floors, strict=True), start=1):
-            rows.append(
-                {
-                    "activity_id": aid,
-                    "kind": "power",
-                    "zone": zone,
-                    "seconds": sec,
-                    "low_value": round(low),
-                }
-            )
+    if not exclude_hr and "hr" not in existing and _has(s["hr"]):
+        cleaned_hr = curves.clean_hr(s["hr"], max_bpm=min(220.0, p.hr_max + 5.0))
+        if _has(cleaned_hr):
+            secs = physio.hr_zone_seconds(cleaned_hr, dt, p.hr_floors)
+            secs[1] += secs[0]  # time below zone 1 counts as zone 1 (Garmin shows 5 zones)
+            for zone, (sec, low) in enumerate(zip(secs[1:], p.hr_floors, strict=True), start=1):
+                rows.append(
+                    {
+                        "activity_id": aid,
+                        "kind": "hr",
+                        "zone": zone,
+                        "seconds": sec,
+                        "low_value": low,
+                    }
+                )
+    if (
+        not exclude_power
+        and "power" not in existing
+        and p.ftp_w
+        and group == "ride"
+        and _has(s["power_w"])
+    ):
+        cleaned_power = curves.clean_power(s["power_w"])
+        if _has(cleaned_power):
+            floors = [p.ftp_w * f for f in (0.0001, 0.55, 0.75, 0.90, 1.05, 1.20, 1.50)]
+            secs = physio.hr_zone_seconds(cleaned_power, dt, floors)
+            for zone, (sec, low) in enumerate(zip(secs[1:], floors, strict=True), start=1):
+                rows.append(
+                    {
+                        "activity_id": aid,
+                        "kind": "power",
+                        "zone": zone,
+                        "seconds": sec,
+                        "low_value": round(low),
+                    }
+                )
     return rows
+
+
+def _power_summary(
+    activity: m.Activity, s: dict[str, FloatArray], p: AthleteParams
+) -> dict[str, Any]:
+    if activity.exclude_power or not _has(s["power_w"]) or np.nanmax(s["power_w"]) <= 0:
+        return {}
+    cleaned = curves.clean_power(s["power_w"])
+    if not _has(cleaned):
+        return {}
+    p1hz = curves.resample_1hz(s["t_s"], cleaned)
+    np_w = physio.normalized_power(p1hz)
+    if np_w is None:
+        return {}
+    out: dict[str, Any] = {}
+    if activity.normalized_power_w is None:
+        out["normalized_power_w"] = round(np_w, 1)
+    if p.ftp_w:
+        if activity.intensity_factor is None:
+            ifc = physio.intensity_factor(np_w, p.ftp_w)
+            if ifc is not None:
+                out["intensity_factor"] = round(ifc, 3)
+        if activity.training_stress_score is None:
+            dur = activity.moving_s or activity.duration_s or float(p1hz.size)
+            tss = physio.training_stress_score(dur, np_w, p.ftp_w)
+            if tss is not None:
+                out["training_stress_score"] = round(tss, 1)
+    return out
+
+
+def _efficiency_summary(
+    activity: m.Activity, s: dict[str, FloatArray], cleaned_hr: FloatArray
+) -> dict[str, Any]:
+    group = activity.sport_group
+    if group not in {"run", "ride"}:
+        return {}
+    if (
+        activity.exclude_hr
+        or (group == "ride" and activity.exclude_power)
+        or (group == "run" and activity.exclude_speed)
+    ):
+        return {"efficiency_factor": None, "aerobic_decoupling_pct": None}
+    output = (
+        curves.clean_power(s["power_w"])
+        if group == "ride"
+        else curves.clean_speed(s["speed_mps"], sport_group=group) * 60
+    )
+    if not _has(cleaned_hr) or not _has(output):
+        return {}
+    ef = physio.efficiency_factor(output, cleaned_hr)
+    dec = physio.aerobic_decoupling(output, cleaned_hr)
+    return {
+        "efficiency_factor": round(ef, 3) if ef is not None else None,
+        "aerobic_decoupling_pct": round(dec, 2) if dec is not None else None,
+    }
 
 
 def process_activity(
@@ -210,18 +314,40 @@ def process_activity(
         session.execute(delete(table).where(table.activity_id == aid))
     values: dict[str, Any] = {"analytics_version": ANALYTICS_VERSION}
     group = activity.sport_group
+    ex_power = bool(activity.exclude_power)
+    ex_hr = bool(activity.exclude_hr)
+    ex_speed = bool(activity.exclude_speed)
     if s:
         rows: dict[type[Any], list[dict[str, Any]]] = {
-            m.ActivityBestEffort: _best_efforts(aid, s, group),
-            m.ActivityZone: _zones(session, aid, s, p, group),
+            m.ActivityBestEffort: _best_efforts(
+                aid,
+                s,
+                group,
+                p,
+                exclude_power=ex_power,
+                exclude_hr=ex_hr,
+                exclude_speed=ex_speed,
+            ),
+            m.ActivityZone: _zones(
+                session, aid, s, p, group, exclude_power=ex_power, exclude_hr=ex_hr
+            ),
         }
-        if _has(s["hr"]):
+        cleaned_hr = (
+            curves.clean_hr(s["hr"], max_bpm=min(220.0, p.hr_max + 5.0))
+            if not ex_hr and _has(s["hr"])
+            else np.empty(0, dtype=np.float64)
+        )
+        if not ex_hr and _has(cleaned_hr):
             values["trimp"] = round(
-                physio.trimp_banister(s["hr"], _dt(s["t_s"]), p.hr_rest, p.hr_max, p.sex), 1
+                physio.trimp_banister(cleaned_hr, _dt(s["t_s"]), p.hr_rest, p.hr_max, p.sex), 1
             )
+        elif ex_hr:
+            values["trimp"] = None
+        values.update(_power_summary(activity, s, p))
+        values.update(_efficiency_summary(activity, s, cleaned_hr))
         if group in DISTANCE_GROUPS and _has(s["distance_m"]) and np.nanmax(s["distance_m"]) > 500:
             rows[m.ActivitySplit] = _splits(aid, s)
-        if group == "run" and _has(s["distance_m"]):
+        if not ex_speed and group == "run" and _has(s["distance_m"]):
             rows[m.ActivityBestDistance] = [
                 {"activity_id": aid, "distance_m": d, "seconds": secs}
                 for d, secs in curves.best_distance_times(s["t_s"], s["distance_m"]).items()
@@ -233,12 +359,6 @@ def process_activity(
             rows[m.ActivityTile] = [
                 {"activity_id": aid, "zoom": TILE_ZOOM, "x": x, "y": y} for x, y in sorted(tiles)
             ]
-        output = s["power_w"] if group == "ride" else s["speed_mps"] * 60
-        if group in {"run", "ride"} and _has(s["hr"]) and _has(output):
-            ef = physio.efficiency_factor(output, s["hr"])
-            dec = physio.aerobic_decoupling(output, s["hr"])
-            values["efficiency_factor"] = round(ef, 3) if ef is not None else None
-            values["aerobic_decoupling_pct"] = round(dec, 2) if dec is not None else None
         for table, table_rows in rows.items():
             if table_rows:
                 session.execute(insert(table), table_rows)

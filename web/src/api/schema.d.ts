@@ -55,6 +55,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/activities/{activity_id}/exclusions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Activity Exclusions
+         * @description Toggle per-activity outlier exclusions and recompute derived curves/load.
+         */
+        patch: operations["patch_activity_exclusions_api_activities__activity_id__exclusions_patch"];
+        trace?: never;
+    };
     "/api/activities/{activity_id}/streams": {
         parameters: {
             query?: never;
@@ -1244,6 +1264,21 @@ export interface components {
             elevation_gain_m: number | null;
             /** Elevation Loss M */
             elevation_loss_m: number | null;
+            /**
+             * Exclude Hr
+             * @default false
+             */
+            exclude_hr: boolean;
+            /**
+             * Exclude Power
+             * @default false
+             */
+            exclude_power: boolean;
+            /**
+             * Exclude Speed
+             * @default false
+             */
+            exclude_speed: boolean;
             /** Gear */
             gear: components["schemas"]["GearRef"][];
             /** Has Samples */
@@ -1327,6 +1362,26 @@ export interface components {
             weather: components["schemas"]["Weather"] | null;
             /** Zones */
             zones: components["schemas"]["Zone"][];
+        };
+        /** ActivityExclusions */
+        ActivityExclusions: {
+            /** Activity Id */
+            activity_id: number;
+            /** Exclude Hr */
+            exclude_hr: boolean;
+            /** Exclude Power */
+            exclude_power: boolean;
+            /** Exclude Speed */
+            exclude_speed: boolean;
+        };
+        /** ActivityExclusionsPatch */
+        ActivityExclusionsPatch: {
+            /** Exclude Hr */
+            exclude_hr?: boolean | null;
+            /** Exclude Power */
+            exclude_power?: boolean | null;
+            /** Exclude Speed */
+            exclude_speed?: boolean | null;
         };
         /** ActivityList */
         ActivityList: {
@@ -4513,6 +4568,41 @@ export interface operations {
             };
         };
     };
+    patch_activity_exclusions_api_activities__activity_id__exclusions_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                activity_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityExclusionsPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityExclusions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     activity_streams_api_activities__activity_id__streams_get: {
         parameters: {
             query?: {
@@ -6136,6 +6226,8 @@ export interface operations {
             query?: {
                 /** @description Last day (default: last day with data) */
                 end?: string | null;
+                /** @description Training load source: auto (Garmin load / TRIMP), power (power TSS only), or power_first (power TSS with Garmin/TRIMP fallback). */
+                source?: "auto" | "power" | "power_first";
                 /** @description First day (default: 1 year before end) */
                 start?: string | null;
             };
