@@ -288,11 +288,11 @@ def training_power_load(
         ),
         hrvs AS (
             SELECT date_trunc(:period, CAST(day AS timestamp))::date AS period_start,
-                   AVG(last_night_avg)::double precision AS hrv_avg_ms
+                   AVG(last_night_avg_ms)::double precision AS hrv_avg_ms
             FROM garmin.hrv_daily
             WHERE day >= date_trunc(:period, CAST(:start AS timestamp))::date
               AND day <= :end
-              AND last_night_avg IS NOT NULL
+              AND last_night_avg_ms IS NOT NULL
             GROUP BY 1
         )
         SELECT a.period_start, a.rides,

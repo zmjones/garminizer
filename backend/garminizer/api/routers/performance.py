@@ -262,7 +262,7 @@ def power_progression(
     session: SessionDep,
     rng: RangeDep,
     sport: SportDep,
-    window_days: Annotated[Literal[42, 90, 180], Query()] = 90,
+    window_days: Annotated[int, Query(ge=7, le=365)] = 90,
     step: Annotated[Literal["month", "2weeks"], Query()] = "month",
 ) -> PowerProgression:
     """Rolling power progression (CP, W', 5s/1m/5m/20m/60m in W and historical W/kg) over time."""

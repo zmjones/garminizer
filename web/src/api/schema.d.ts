@@ -5992,7 +5992,7 @@ export interface operations {
                 /** @description First day (default: 1 year before end) */
                 start?: string | null;
                 step?: "month" | "2weeks";
-                window_days?: 42 | 90 | 180;
+                window_days?: number;
             };
             header?: never;
             path?: never;
