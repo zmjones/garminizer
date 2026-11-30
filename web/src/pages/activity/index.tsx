@@ -12,9 +12,9 @@ import {
   Timer,
   Zap,
 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { api, queryClient } from "@/api/client";
-import { Chart, type ChartOption } from "@/components/Chart";
+import { Chart, type ChartInstance, type ChartOption } from "@/components/Chart";
 import { MapView } from "@/components/MapView";
 import { SportBadge } from "@/components/SportIcon";
 import {
@@ -51,13 +51,17 @@ import {
 } from "@/lib/format";
 import { useMode, useUnits } from "@/lib/preferences";
 import { sportColor, sportLabel, usesPace } from "@/lib/sports";
-import { CHROME, MEASURE_COLORS, ROUTE_RAMP, ZONE_RAMP, barEnd } from "@/lib/tokens";
+import { CHROME, MEASURE_COLORS, ROUTE_RAMP, ZONE_RAMP, barEnd, CATEGORICAL } from "@/lib/tokens";
 import {
   bounds,
   buildSeries,
+  computeSelectionStats,
   elevationText,
+  lapRanges,
   routeLayers,
   smoothingWindow,
+  timeRangeToX,
+  xValueToTimeS,
   yBounds,
   type Detail,
   type MapMetric,
@@ -65,13 +69,129 @@ import {
 } from "./streams";
 import { CyclingAnalysis } from "./CyclingAnalysis";
 
+function SelectionStatsBar({
+  d,
+  s,
+  selection,
+  weightKg,
+  onClear,
+}: {
+  d: Detail;
+  s: Streams;
+  selection: [number, number];
+  weightKg: number | null;
+  onClear: () => void;
+}) {
+  const units = useUnits();
+  const pace = usesPace(d.sport_group);
+  const stats = useMemo(
+    () => computeSelectionStats(s, selection[0], selection[1], weightKg),
+    [s, selection, weightKg],
+  );
+  if (!stats) return null;
+
+  return (
+    <div className="mb-3 rounded-card border border-edge bg-surface-2 p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-medium text-ink">
+          Selected window · {fmtDuration(selection[0])} – {fmtDuration(selection[1])}
+        </p>
+        <button
+          type="button"
+          onClick={onClear}
+          className="rounded-control border border-line bg-surface px-2 py-0.5 text-xs font-medium text-ink-2 hover:text-ink"
+        >
+          Clear selection
+        </button>
+      </div>
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div>
+          <dt className="text-[11px] text-ink-3">Duration · Dist</dt>
+          <dd className="text-sm font-semibold text-ink tabular">
+            {fmtDuration(stats.durationS)}
+            {stats.distanceM != null && (
+              <span className="ml-1 text-xs font-normal text-ink-3">
+                · {fmtDistance(stats.distanceM, units)}
+              </span>
+            )}
+          </dd>
+        </div>
+        {stats.avgPowerW != null && (
+          <div>
+            <dt className="text-[11px] text-ink-3">Avg / NP</dt>
+            <dd className="text-sm font-semibold text-ink tabular">
+              {fmtNumber(stats.avgPowerW)} W
+              {stats.npW != null && (
+                <span className="ml-1 text-xs font-normal text-ink-3">
+                  / {fmtNumber(stats.npW)}
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
+        {stats.avgPowerW != null && (
+          <div>
+            <dt className="text-[11px] text-ink-3">W/kg · Work</dt>
+            <dd className="text-sm font-semibold text-ink tabular">
+              {stats.wkg != null ? fmtNumber(stats.wkg, 2) : DASH}
+              {stats.workKj != null && (
+                <span className="ml-1 text-xs font-normal text-ink-3">
+                  · {fmtNumber(stats.workKj)} kJ
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
+        <div>
+          <dt className="text-[11px] text-ink-3">VAM · Grade</dt>
+          <dd className="text-sm font-semibold text-ink tabular">
+            {stats.vamMh != null ? `${fmtNumber(stats.vamMh)} m/h` : DASH}
+            {stats.avgGradePct != null && (
+              <span className="ml-1 text-xs font-normal text-ink-3">
+                · {fmtNumber(stats.avgGradePct, 1)}%
+              </span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-ink-3">Heart rate</dt>
+          <dd className="text-sm font-semibold text-ink tabular">
+            {stats.avgHr != null ? `${fmtNumber(stats.avgHr)} bpm` : DASH}
+            {stats.maxHr != null && (
+              <span className="ml-1 text-xs font-normal text-ink-3">
+                max {fmtNumber(stats.maxHr)}
+              </span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-ink-3">{pace ? "Pace" : "Speed"}</dt>
+          <dd className="text-sm font-semibold text-ink tabular">
+            {stats.avgSpeedMps != null
+              ? pace
+                ? fmtPace(stats.avgSpeedMps, units, d.sport_group === "swim")
+                : fmtSpeed(stats.avgSpeedMps, units)
+              : DASH}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
 function StreamCharts({
   d,
   s,
+  selection,
+  weightKg,
+  onSelect,
   onHover,
 }: {
   d: Detail;
   s: Streams;
+  selection: [number, number] | null;
+  weightKg: number | null;
+  onSelect: (range: [number, number] | null) => void;
   onHover: (i: number | null) => void;
 }) {
   const mode = useMode();
@@ -85,10 +205,23 @@ function StreamCharts({
   const xLabel = (v: number) =>
     xMode === "distance" ? `${fmtNumber(v, 1)} ${distanceUnit(units)}` : fmtDuration(v);
 
+  const selectionX = useMemo(
+    () => (selection ? timeRangeToX(s, selection, xMode, units) : null),
+    [s, selection, xMode, units],
+  );
+  const dragStartX = useRef<number | null>(null);
+  const dragging = useRef(false);
+
+  const xFromPointer = (inst: ChartInstance, px: number, py: number): number | null => {
+    if (!inst.containPixel({ gridIndex: 0 }, [px, py])) return null;
+    const val = inst.convertFromPixel({ xAxisIndex: 0 }, px);
+    return typeof val === "number" && Number.isFinite(val) ? val : null;
+  };
+
   return (
     <Card
       title="Streams"
-      subtitle="Hover or tap a chart to follow the route on the map"
+      subtitle="Hover to follow the route · click and drag across any chart to inspect a region"
       actions={
         d.distance_m ? (
           <Segmented
@@ -104,7 +237,16 @@ function StreamCharts({
         ) : undefined
       }
     >
-      <div className="flex flex-col gap-1">
+      {selection && (
+        <SelectionStatsBar
+          d={d}
+          s={s}
+          selection={selection}
+          weightKg={weightKg}
+          onClear={() => onSelect(null)}
+        />
+      )}
+      <div className="flex flex-col gap-1 select-none">
         {series.map((ser, idx) => {
           const values = smooth(ser.values, smoothingWindow(ser.key, ser.values.length));
           const data = values.map((v, i) => [x[i], v]);
@@ -136,6 +278,13 @@ function StreamCharts({
                 ...line(ser.label, data, ser.color, { area: ser.area ?? false }),
                 sampling: "lttb",
                 clip: true,
+                markArea: selectionX
+                  ? {
+                      silent: true,
+                      itemStyle: { color: CATEGORICAL[mode][0], opacity: 0.16 },
+                      data: [[{ xAxis: selectionX[0] }, { xAxis: selectionX[1] }]],
+                    }
+                  : undefined,
               },
             ],
           };
@@ -146,12 +295,51 @@ function StreamCharts({
               height={idx === series.length - 1 ? 156 : 134}
               group="activity-streams"
               ariaLabel={`${ser.label} over ${xMode}`}
+              onReady={(inst) => {
+                const zr = inst.getZr();
+                zr.off("mousedown");
+                zr.off("mousemove");
+                zr.off("mouseup");
+                zr.on("mousedown", (ev: { offsetX: number; offsetY: number }) => {
+                  const xv = xFromPointer(inst, ev.offsetX, ev.offsetY);
+                  if (xv == null) return;
+                  dragStartX.current = xv;
+                  dragging.current = true;
+                });
+                zr.on("mousemove", (ev: { offsetX: number; offsetY: number }) => {
+                  if (!dragging.current || dragStartX.current == null) return;
+                  const xv = xFromPointer(inst, ev.offsetX, ev.offsetY);
+                  if (xv == null) return;
+                  const t1 = xValueToTimeS(s, dragStartX.current, xMode, units);
+                  const t2 = xValueToTimeS(s, xv, xMode, units);
+                  if (Math.abs(t2 - t1) >= 5) {
+                    onSelect([Math.min(t1, t2), Math.max(t1, t2)]);
+                  }
+                });
+                zr.on("mouseup", (ev: { offsetX: number; offsetY: number }) => {
+                  if (!dragging.current || dragStartX.current == null) return;
+                  dragging.current = false;
+                  const xv = xFromPointer(inst, ev.offsetX, ev.offsetY);
+                  if (xv != null) {
+                    const t1 = xValueToTimeS(s, dragStartX.current, xMode, units);
+                    const t2 = xValueToTimeS(s, xv, xMode, units);
+                    if (Math.abs(t2 - t1) >= 5) {
+                      onSelect([Math.min(t1, t2), Math.max(t1, t2)]);
+                    }
+                  }
+                  dragStartX.current = null;
+                });
+              }}
               onEvents={{
                 updateAxisPointer: (e) => {
                   const info = (e as { dataIndex?: number }).dataIndex;
                   onHover(typeof info === "number" ? info : null);
                 },
-                globalout: () => onHover(null),
+                globalout: () => {
+                  onHover(null);
+                  dragging.current = false;
+                  dragStartX.current = null;
+                },
               }}
             />
           );
@@ -296,9 +484,20 @@ function SplitsTable({ d }: { d: Detail }) {
 
 const LAPS_COLLAPSED = 12;
 
-function LapsTable({ d }: { d: Detail }) {
+function LapsTable({
+  d,
+  s,
+  selection,
+  onSelect,
+}: {
+  d: Detail;
+  s: Streams | undefined;
+  selection: [number, number] | null;
+  onSelect: (range: [number, number] | null) => void;
+}) {
   const units = useUnits();
   const [all, setAll] = useState(false);
+  const ranges = useMemo(() => (s ? lapRanges(d, s) : []), [d, s]);
   if (d.laps.length < 2) return null;
   const laps = all ? d.laps : d.laps.slice(0, LAPS_COLLAPSED);
   const pace = usesPace(d.sport_group);
@@ -306,25 +505,50 @@ function LapsTable({ d }: { d: Detail }) {
     pace
       ? fmtPace(l.avg_speed_mps, units, d.sport_group === "swim")
       : fmtSpeed(l.avg_speed_mps, units);
+  const toggleLap = (idx: number) => {
+    const r = ranges[idx];
+    if (!r) return;
+    if (selection && selection[0] === r[0] && selection[1] === r[1]) {
+      onSelect(null);
+    } else {
+      onSelect(r);
+    }
+  };
   return (
-    <Card title="Laps" subtitle={`${d.laps.length} laps`}>
+    <Card
+      title="Laps"
+      subtitle={
+        ranges.length > 0
+          ? `${d.laps.length} laps · click a lap to highlight it on the streams & map`
+          : `${d.laps.length} laps`
+      }
+    >
       {/* Phones: two-line rows instead of a table that would need sideways scrolling */}
       <div className="sm:hidden">
         <ul className="divide-y divide-line text-sm tabular">
-          {laps.map((l) => (
-            <li key={l.lap_index} className="flex items-center gap-3 py-2">
-              <span className="w-6 shrink-0 text-ink-3">{l.lap_index + 1}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-ink">
-                  {fmtDistance(l.distance_m, units)} · {fmtDuration(l.duration_s)}
+          {laps.map((l) => {
+            const r = ranges[l.lap_index];
+            const active =
+              selection != null && r != null && selection[0] === r[0] && selection[1] === r[1];
+            return (
+              <li
+                key={l.lap_index}
+                onClick={() => toggleLap(l.lap_index)}
+                className={`flex items-center gap-3 py-2 ${r ? "cursor-pointer hover:bg-surface-2" : ""} ${active ? "bg-surface-2 font-medium" : ""}`}
+              >
+                <span className="w-6 shrink-0 text-ink-3">{l.lap_index + 1}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-ink">
+                    {fmtDistance(l.distance_m, units)} · {fmtDuration(l.duration_s)}
+                  </span>
+                  <span className="block text-xs text-ink-3">
+                    {titleCase(l.intensity)} · {l.avg_hr ? `${l.avg_hr} bpm` : DASH}
+                  </span>
                 </span>
-                <span className="block text-xs text-ink-3">
-                  {titleCase(l.intensity)} · {l.avg_hr ? `${l.avg_hr} bpm` : DASH}
-                </span>
-              </span>
-              <span className="shrink-0 text-ink-2">{speed(l)}</span>
-            </li>
-          ))}
+                <span className="shrink-0 text-ink-2">{speed(l)}</span>
+              </li>
+            );
+          })}
         </ul>
       </div>
       <div className="hidden sm:block">
@@ -339,16 +563,25 @@ function LapsTable({ d }: { d: Detail }) {
             </tr>
           </thead>
           <tbody>
-            {laps.map((l) => (
-              <tr key={l.lap_index} className="border-t border-line">
-                <td className="py-1.5 pr-3 text-ink-3">{l.lap_index + 1}</td>
-                <td className="py-1.5 pr-3 text-ink">{fmtDistance(l.distance_m, units)}</td>
-                <td className="py-1.5 pr-3 text-ink">{fmtDuration(l.duration_s)}</td>
-                <td className="py-1.5 pr-3 text-ink-2">{speed(l)}</td>
-                <td className="py-1.5 pr-3 text-ink-2">{l.avg_hr ?? DASH}</td>
-                <td className="py-1.5 text-ink-3">{titleCase(l.intensity)}</td>
-              </tr>
-            ))}
+            {laps.map((l) => {
+              const r = ranges[l.lap_index];
+              const active =
+                selection != null && r != null && selection[0] === r[0] && selection[1] === r[1];
+              return (
+                <tr
+                  key={l.lap_index}
+                  onClick={() => toggleLap(l.lap_index)}
+                  className={`border-t border-line ${r ? "cursor-pointer transition hover:bg-surface-2" : ""} ${active ? "bg-surface-2 font-medium" : ""}`}
+                >
+                  <td className="py-1.5 pr-3 text-ink-3">{l.lap_index + 1}</td>
+                  <td className="py-1.5 pr-3 text-ink">{fmtDistance(l.distance_m, units)}</td>
+                  <td className="py-1.5 pr-3 text-ink">{fmtDuration(l.duration_s)}</td>
+                  <td className="py-1.5 pr-3 text-ink-2">{speed(l)}</td>
+                  <td className="py-1.5 pr-3 text-ink-2">{l.avg_hr ?? DASH}</td>
+                  <td className="py-1.5 text-ink-3">{titleCase(l.intensity)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -604,16 +837,25 @@ export default function ActivityPage() {
   const mode = useMode();
   const [metric, setMetric] = useState<MapMetric>("speed");
   const [cursor, setCursor] = useState<number | null>(null);
+  const [selection, setSelection] = useState<[number, number] | null>(null);
   const detail = api.useQuery("get", "/api/activities/{activity_id}", {
     params: { path: { activity_id: id } },
   });
   const streams = api.useQuery("get", "/api/activities/{activity_id}/streams", {
     params: { path: { activity_id: id }, query: { points: 1500 } },
   });
+  const analysis = api.useQuery("get", "/api/activities/{activity_id}/analysis", {
+    params: { path: { activity_id: id } },
+    enabled: Boolean(
+      detail.data && (detail.data.sport_group === "ride" || detail.data.avg_power_w),
+    ),
+  });
   const layers = useMemo(
     () =>
-      streams.data && streams.data.points ? routeLayers(streams.data, metric, mode, cursor) : [],
-    [streams.data, metric, mode, cursor],
+      streams.data && streams.data.points
+        ? routeLayers(streams.data, metric, mode, cursor, selection)
+        : [],
+    [streams.data, metric, mode, cursor, selection],
   );
 
   if (detail.error) return <ErrorState error={detail.error} />;
@@ -792,13 +1034,20 @@ export default function ActivityPage() {
           {streams.isPending ? (
             <Skeleton height={420} />
           ) : streams.data && streams.data.points > 0 ? (
-            <StreamCharts d={d} s={streams.data} onHover={setCursor} />
+            <StreamCharts
+              d={d}
+              s={streams.data}
+              selection={selection}
+              weightKg={analysis.data?.weight_kg ?? null}
+              onSelect={setSelection}
+              onHover={setCursor}
+            />
           ) : (
             <Card title="Streams">
               <EmptyState title="No per-second data for this activity" />
             </Card>
           )}
-          <CyclingAnalysis d={d} streams={streams.data} />
+          <CyclingAnalysis d={d} selection={selection} onSelect={setSelection} />
           <BestEfforts d={d} />
         </div>
         <div className="flex flex-col gap-5 xl:col-span-2">
@@ -806,7 +1055,7 @@ export default function ActivityPage() {
           <DataHygieneCard d={d} />
           <Zones d={d} />
           <SplitsTable d={d} />
-          <LapsTable d={d} />
+          <LapsTable d={d} s={streams.data} selection={selection} onSelect={setSelection} />
         </div>
       </div>
       <p className="text-xs text-ink-3">

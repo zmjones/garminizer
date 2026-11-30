@@ -4,10 +4,14 @@ import { CATEGORICAL, ROUTE_RAMP, STATUS } from "@/lib/tokens";
 import {
   bounds,
   buildSeries,
+  computeSelectionStats,
   elevationText,
+  lapRanges,
   lerpColor,
   routeLayers,
   smoothingWindow,
+  timeRangeToX,
+  xValueToTimeS,
   yBounds,
   type Detail,
   type Series,
@@ -185,5 +189,40 @@ describe("elevationText", () => {
     expect(elevationText(0, 38, "metric")).toBe("−38 m");
     expect(elevationText(42, 38, "metric")).toBe("+42 / −38 m");
     expect(elevationText(10, 0, "imperial")).toBe("+33 ft");
+  });
+});
+
+describe("selection & lap helpers", () => {
+  it("computes selection stats over a time slice", () => {
+    const s = streams(60, {
+      distance_m: Array.from({ length: 60 }, (_, i) => i * 5),
+      altitude_m: Array.from({ length: 60 }, (_, i) => 100 + i * 0.5),
+      power_w: Array.from({ length: 60 }, () => 250),
+    });
+    const stats = computeSelectionStats(s, 10, 50, 70)!;
+    expect(stats.durationS).toBe(40);
+    expect(stats.distanceM).toBe(200);
+    expect(stats.avgPowerW).toBeCloseTo(250);
+    expect(stats.wkg).toBeCloseTo(250 / 70);
+    expect(stats.vamMh).toBeCloseTo((20 / 40) * 3600);
+  });
+
+  it("maps laps and converts between x-axis distance and time", () => {
+    const s = streams(100, { distance_m: Array.from({ length: 100 }, (_, i) => i * 100) });
+    const d = {
+      start_time_utc: "2026-01-01T10:00:00Z",
+      laps: [
+        { lap_index: 0, start_time_utc: "2026-01-01T10:00:00Z", duration_s: 30 },
+        { lap_index: 1, start_time_utc: "2026-01-01T10:00:30Z", duration_s: 40 },
+      ],
+    } as unknown as Detail;
+    expect(lapRanges(d, s)).toEqual([
+      [0, 30],
+      [30, 70],
+    ]);
+    expect(xValueToTimeS(s, 2.5, "distance", "metric")).toBe(25);
+    expect(timeRangeToX(s, [10, 40], "distance", "metric")).toEqual([1, 4]);
+    const layers = routeLayers(s, "speed", "light", null, [10, 40]);
+    expect(layers.some((l) => l.id === "route-selection")).toBe(true);
   });
 });

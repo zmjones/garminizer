@@ -1,4 +1,4 @@
-/** Sauce-style per-ride cycling analysis: physics summary, W'bal, peak Power/VAM, range inspector, durability. */
+/** Sauce-style per-ride cycling analysis: physics summary, W'bal, peak Power/VAM, durability. */
 import { useMemo, useState } from "react";
 import { api } from "@/api/client";
 import { Chart, type ChartOption } from "@/components/Chart";
@@ -12,154 +12,28 @@ import {
   tooltipTitle,
   valueYAxis,
 } from "@/lib/charts";
-import {
-  DASH,
-  fmtDistance,
-  fmtDuration,
-  fmtElevation,
-  fmtNumber,
-  fmtPercent,
-  fmtSpeed,
-} from "@/lib/format";
+import { DASH, fmtDuration, fmtElevation, fmtNumber, fmtPercent } from "@/lib/format";
 import { useMode, useUnits } from "@/lib/preferences";
 import { CATEGORICAL, CHROME, DIVERGING } from "@/lib/tokens";
 import { durText } from "@/pages/records/util";
-import type { Detail, Streams } from "./streams";
+import type { Detail } from "./streams";
 
-interface SelectionStats {
-  durationS: number;
-  distanceM: number | null;
-  elevGainM: number | null;
-  avgGradePct: number | null;
-  vamMh: number | null;
-  avgPowerW: number | null;
-  npW: number | null;
-  wkg: number | null;
-  workKj: number | null;
-  avgHr: number | null;
-  maxHr: number | null;
-  avgCadence: number | null;
-  avgSpeedMps: number | null;
-}
-
-function computeSelection(
-  s: Streams,
-  startS: number,
-  endS: number,
-  weightKg: number | null,
-): SelectionStats | null {
-  const idx: number[] = [];
-  for (let i = 0; i < s.t_s.length; i++) {
-    const t = s.t_s[i]!;
-    if (t >= startS && t <= endS) idx.push(i);
-  }
-  if (idx.length < 2) return null;
-  const first = idx[0]!;
-  const last = idx[idx.length - 1]!;
-  const durationS = Math.max(1, s.t_s[last]! - s.t_s[first]!);
-
-  const d0 = s.distance_m[first];
-  const d1 = s.distance_m[last];
-  const distanceM = d0 != null && d1 != null && d1 >= d0 ? d1 - d0 : null;
-
-  let elevGainM = 0;
-  let hasAlt = false;
-  let prevAlt: number | null = null;
-  for (const i of idx) {
-    const a = s.altitude_m[i];
-    if (a != null) {
-      hasAlt = true;
-      if (prevAlt != null && a > prevAlt) elevGainM += a - prevAlt;
-      prevAlt = a;
-    }
-  }
-  const a0 = s.altitude_m[first];
-  const a1 = s.altitude_m[last];
-  const netElev = a0 != null && a1 != null ? a1 - a0 : null;
-  const avgGradePct =
-    netElev != null && distanceM != null && distanceM > 20 ? (netElev / distanceM) * 100 : null;
-  const vamMh =
-    netElev != null && netElev > 5 && durationS >= 30 ? (netElev / durationS) * 3600 : null;
-
-  const avg = (arr: (number | null)[]) => {
-    let sum = 0;
-    let n = 0;
-    for (const i of idx) {
-      const v = arr[i];
-      if (v != null && Number.isFinite(v)) {
-        sum += v;
-        n += 1;
-      }
-    }
-    return n > 0 ? sum / n : null;
-  };
-  let maxHr: number | null = null;
-  for (const i of idx) {
-    const v = s.hr[i];
-    if (v != null && (maxHr === null || v > maxHr)) maxHr = v;
-  }
-
-  const avgPowerW = avg(s.power_w);
-  const workKj = avgPowerW != null ? (avgPowerW * durationS) / 1000 : null;
-
-  // Approximate NP over downsampled stream using 30s time window.
-  let npW: number | null = null;
-  if (avgPowerW != null && durationS >= 30) {
-    const dt = durationS / Math.max(1, idx.length - 1);
-    const win = Math.max(1, Math.round(30 / Math.max(dt, 0.5)));
-    const pVals = idx.map((i) => s.power_w[i]).filter((v): v is number => v != null);
-    if (pVals.length >= win) {
-      let rollingSum = 0;
-      let pow4Sum = 0;
-      let count = 0;
-      for (let i = 0; i < pVals.length; i++) {
-        rollingSum += pVals[i]!;
-        if (i >= win) rollingSum -= pVals[i - win]!;
-        if (i >= win - 1) {
-          pow4Sum += (rollingSum / win) ** 4;
-          count += 1;
-        }
-      }
-      if (count > 0) npW = (pow4Sum / count) ** 0.25;
-    }
-  }
-
-  return {
-    durationS,
-    distanceM,
-    elevGainM: hasAlt ? elevGainM : null,
-    avgGradePct,
-    vamMh,
-    avgPowerW,
-    npW,
-    wkg: avgPowerW != null && weightKg ? avgPowerW / weightKg : null,
-    workKj,
-    avgHr: avg(s.hr),
-    maxHr,
-    avgCadence: avg(s.cadence),
-    avgSpeedMps: distanceM != null ? distanceM / durationS : avg(s.speed_mps),
-  };
-}
-
-export function CyclingAnalysis({ d, streams }: { d: Detail; streams: Streams | undefined }) {
+export function CyclingAnalysis({
+  d,
+  selection,
+  onSelect,
+}: {
+  d: Detail;
+  selection: [number, number] | null;
+  onSelect: (range: [number, number] | null) => void;
+}) {
   const mode = useMode();
   const units = useUnits();
   const [peakTab, setPeakTab] = useState<"power" | "vam">("power");
-  const [selection, setSelection] = useState<[number, number] | null>(null);
 
   const q = api.useQuery("get", "/api/activities/{activity_id}/analysis", {
     params: { path: { activity_id: d.activity_id } },
   });
-
-  const tMin = streams && streams.t_s.length > 0 ? Math.floor(streams.t_s[0]!) : 0;
-  const tMax =
-    streams && streams.t_s.length > 0 ? Math.ceil(streams.t_s[streams.t_s.length - 1]!) : 0;
-  const [selStart, selEnd] = selection ?? [tMin, tMax];
-
-  const selStats = useMemo(() => {
-    if (!streams || streams.t_s.length < 2) return null;
-    return computeSelection(streams, selStart, selEnd, q.data?.weight_kg ?? null);
-  }, [streams, selStart, selEnd, q.data?.weight_kg]);
 
   const wBalOption = useMemo<ChartOption>(() => {
     const a = q.data;
@@ -304,121 +178,9 @@ export function CyclingAnalysis({ d, streams }: { d: Detail; streams: Streams | 
               )}
             </Card>
 
-            {streams && streams.t_s.length > 1 && selStats && (
-              <Card
-                title="Interval / climb inspector"
-                subtitle="Drag sliders or click any peak effort row below to inspect a slice of the ride"
-                actions={
-                  selection ? (
-                    <button
-                      type="button"
-                      onClick={() => setSelection(null)}
-                      className="rounded-control border border-line bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-2 hover:text-ink"
-                    >
-                      Reset full ride
-                    </button>
-                  ) : undefined
-                }
-              >
-                <div className="mb-3 grid gap-2 sm:grid-cols-2">
-                  <label className="flex items-center gap-2 text-xs text-ink-2">
-                    <span className="w-12 shrink-0">Start</span>
-                    <input
-                      type="range"
-                      min={tMin}
-                      max={Math.max(tMin, selEnd - 10)}
-                      value={selStart}
-                      onChange={(e) => setSelection([Number(e.target.value), selEnd])}
-                      className="w-full accent-[var(--accent)]"
-                    />
-                    <span className="w-14 text-right font-medium text-ink tabular">
-                      {fmtDuration(selStart)}
-                    </span>
-                  </label>
-                  <label className="flex items-center gap-2 text-xs text-ink-2">
-                    <span className="w-12 shrink-0">End</span>
-                    <input
-                      type="range"
-                      min={Math.min(tMax, selStart + 10)}
-                      max={tMax}
-                      value={selEnd}
-                      onChange={(e) => setSelection([selStart, Number(e.target.value)])}
-                      className="w-full accent-[var(--accent)]"
-                    />
-                    <span className="w-14 text-right font-medium text-ink tabular">
-                      {fmtDuration(selEnd)}
-                    </span>
-                  </label>
-                </div>
-                <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
-                  <div className="rounded-control bg-surface-2 px-2.5 py-2">
-                    <dt className="text-[11px] text-ink-3">Duration</dt>
-                    <dd className="text-sm font-semibold text-ink tabular">
-                      {fmtDuration(selStats.durationS)}
-                    </dd>
-                  </div>
-                  <div className="rounded-control bg-surface-2 px-2.5 py-2">
-                    <dt className="text-[11px] text-ink-3">Avg / NP</dt>
-                    <dd className="text-sm font-semibold text-ink tabular">
-                      {selStats.avgPowerW != null ? `${fmtNumber(selStats.avgPowerW)} W` : DASH}
-                      {selStats.npW != null && (
-                        <span className="ml-1 text-xs font-normal text-ink-3">
-                          / {fmtNumber(selStats.npW)}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="rounded-control bg-surface-2 px-2.5 py-2">
-                    <dt className="text-[11px] text-ink-3">W/kg · Work</dt>
-                    <dd className="text-sm font-semibold text-ink tabular">
-                      {selStats.wkg != null ? `${fmtNumber(selStats.wkg, 2)}` : DASH}
-                      {selStats.workKj != null && (
-                        <span className="ml-1 text-xs font-normal text-ink-3">
-                          · {fmtNumber(selStats.workKj)} kJ
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="rounded-control bg-surface-2 px-2.5 py-2">
-                    <dt className="text-[11px] text-ink-3">VAM · Grade</dt>
-                    <dd className="text-sm font-semibold text-ink tabular">
-                      {selStats.vamMh != null ? `${fmtNumber(selStats.vamMh)} m/h` : DASH}
-                      {selStats.avgGradePct != null && (
-                        <span className="ml-1 text-xs font-normal text-ink-3">
-                          · {fmtNumber(selStats.avgGradePct, 1)}%
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="rounded-control bg-surface-2 px-2.5 py-2">
-                    <dt className="text-[11px] text-ink-3">Heart rate</dt>
-                    <dd className="text-sm font-semibold text-ink tabular">
-                      {selStats.avgHr != null ? `${fmtNumber(selStats.avgHr)} bpm` : DASH}
-                      {selStats.maxHr != null && (
-                        <span className="ml-1 text-xs font-normal text-ink-3">
-                          max {fmtNumber(selStats.maxHr)}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="rounded-control bg-surface-2 px-2.5 py-2">
-                    <dt className="text-[11px] text-ink-3">Speed · Dist</dt>
-                    <dd className="text-sm font-semibold text-ink tabular">
-                      {selStats.avgSpeedMps != null ? fmtSpeed(selStats.avgSpeedMps, units) : DASH}
-                      {selStats.distanceM != null && (
-                        <span className="ml-1 text-xs font-normal text-ink-3">
-                          · {fmtDistance(selStats.distanceM, units)}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                </dl>
-              </Card>
-            )}
-
             <Card
               title="Peak efforts (Sauce-style)"
-              subtitle="Click any row to inspect that exact interval above"
+              subtitle="Click any row to highlight that interval on the streams & map"
               actions={
                 hasPower && hasVam ? (
                   <Segmented
@@ -455,7 +217,7 @@ export function CyclingAnalysis({ d, streams }: { d: Detail; streams: Streams | 
                         return (
                           <tr
                             key={pk.duration_s}
-                            onClick={() => setSelection([pk.start_s, pk.end_s])}
+                            onClick={() => onSelect(active ? null : [pk.start_s, pk.end_s])}
                             className={`cursor-pointer transition hover:bg-surface-2 ${
                               active ? "bg-surface-2 font-medium" : ""
                             }`}
@@ -501,7 +263,7 @@ export function CyclingAnalysis({ d, streams }: { d: Detail; streams: Streams | 
                         return (
                           <tr
                             key={pk.duration_s}
-                            onClick={() => setSelection([pk.start_s, pk.end_s])}
+                            onClick={() => onSelect(active ? null : [pk.start_s, pk.end_s])}
                             className={`cursor-pointer transition hover:bg-surface-2 ${
                               active ? "bg-surface-2 font-medium" : ""
                             }`}
