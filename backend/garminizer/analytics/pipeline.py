@@ -20,7 +20,7 @@ from garminizer import models as m
 from garminizer.analytics import FloatArray, curves, cycling, geo, load, physio, series
 from garminizer.sports import DISTANCE_GROUPS
 
-ANALYTICS_VERSION = 4
+ANALYTICS_VERSION = 5
 TILE_ZOOM = 14
 TRACK_MAX_POINTS = 600
 _SAMPLE_COLS = (
@@ -43,6 +43,7 @@ class AthleteParams:
     hr_floors: tuple[float, ...]
     ftp_w: float | None
     sex: str
+    weight_kg: float | None = None
 
     @classmethod
     def from_db(cls, session: Session) -> AthleteParams:
@@ -70,12 +71,22 @@ class AthleteParams:
             floors = tuple(round(hr_max * p) for p in (0.5, 0.6, 0.7, 0.8, 0.9))
         sex = "female" if a and (a.gender or "").upper().startswith("F") else "male"
         ftp_w = float(a.ftp_w) if a and a.ftp_w else _estimated_cp_ftp(session)
+        latest_wt = session.scalar(
+            select(m.BodyComposition.weight_kg)
+            .where(m.BodyComposition.weight_kg.is_not(None), m.BodyComposition.weight_kg > 25)
+            .order_by(m.BodyComposition.measured_at.desc())
+            .limit(1)
+        )
+        weight_kg = (
+            float(latest_wt) if latest_wt else (float(a.weight_kg) if a and a.weight_kg else None)
+        )
         return cls(
             hr_rest=hr_rest,
             hr_max=max(hr_max, hr_rest + 20),
             hr_floors=floors,
             ftp_w=ftp_w,
             sex=sex,
+            weight_kg=weight_kg,
         )
 
 
@@ -302,11 +313,21 @@ def _power_summary(
             "best_1200s_after_2000kj_w": None,
         }
     p1hz = curves.resample_1hz(s["t_s"], cleaned)
-    dur_map = {
-        sp.after_kj: sp for sp in cycling.durability_splits(p1hz, thresholds_kj=(1500, 2000))
-    }
-    s1500 = dur_map.get(1500)
-    s2000 = dur_map.get(2000)
+    if p.weight_kg and p.weight_kg > 25.0:
+        dur_map = {
+            sp.after_kj: sp
+            for sp in cycling.durability_splits(
+                p1hz, weight_kg=p.weight_kg, thresholds_kj_per_kg=(20, 30)
+            )
+        }
+        s1500 = dur_map.get(20)
+        s2000 = dur_map.get(30)
+    else:
+        dur_map = {
+            sp.after_kj: sp for sp in cycling.durability_splits(p1hz, thresholds_kj=(1500, 2250))
+        }
+        s1500 = dur_map.get(1500)
+        s2000 = dur_map.get(2250)
     out: dict[str, Any] = {
         "best_300s_after_1500kj_w": s1500.best_300s_w if s1500 else None,
         "best_1200s_after_1500kj_w": s1500.best_1200s_w if s1500 else None,

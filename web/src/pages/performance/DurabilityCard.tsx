@@ -68,12 +68,12 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
           ) +
           (fresh !== null ? tooltipRow(c.muted, "Fresh (0 kJ)", `${fmtNumber(fresh)} W`) : "") +
           (f15 !== null
-            ? tooltipRow(cat[1]!, "After 1,500 kJ", `${fmtNumber(f15)} W${pct(f15)}`)
+            ? tooltipRow(cat[1]!, "After 20 kJ/kg", `${fmtNumber(f15)} W${pct(f15)}`)
             : "") +
           (f20 !== null
-            ? tooltipRow(cat[0]!, "After 2,000 kJ", `${fmtNumber(f20)} W${pct(f20)}`)
+            ? tooltipRow(cat[0]!, "After 30 kJ/kg", `${fmtNumber(f20)} W${pct(f20)}`)
             : "") +
-          `<div style="color:${c.muted};font-size:11px;margin-top:4px">${pt.long_rides} long rides (≥ 1,500 kJ) in window</div>`
+          `<div style="color:${c.muted};font-size:11px;margin-top:4px">${pt.long_rides} long rides (≥ 20 kJ/kg) in window</div>`
         );
       }),
       xAxis: timeXAxis(),
@@ -90,7 +90,7 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
         },
         {
           ...line(
-            "After 1,500 kJ",
+            "After 20 kJ/kg",
             points.map((p) => [dayX(p.day), is5 ? p.after_1500kj_300s_w : p.after_1500kj_1200s_w]),
             cat[1]!,
           ),
@@ -98,7 +98,7 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
         },
         {
           ...line(
-            "After 2,000 kJ",
+            "After 30 kJ/kg",
             points.map((p) => [dayX(p.day), is5 ? p.after_2000kj_300s_w : p.after_2000kj_1200s_w]),
             cat[0]!,
           ),
@@ -143,7 +143,7 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
     <Card
       className="lg:col-span-2"
       title="Fatigue resistance (durability) over time"
-      subtitle={`90-day rolling best ${dur === "300" ? "5-min" : "20-min"} power fresh vs late in long rides across the selected range`}
+      subtitle={`90-day rolling best ${dur === "300" ? "5-min" : "20-min"} power fresh vs after 20 & 30 kJ/kg of prior work`}
       actions={
         <Segmented
           size="sm"
@@ -162,8 +162,9 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
         height={280}
         isEmpty={() => !hasFatigued}
         empty={
-          <EmptyState title="No rides over 1,500 kJ in this period">
-            Durability tracks how well your 5-min and 20-min power hold up late in long rides.
+          <EmptyState title="No rides over 20 kJ/kg in this period">
+            Durability tracks how well your 5-min and 20-min power hold up after 20 and 30 kJ/kg of
+            prior work.
           </EmptyState>
         }
       >
@@ -185,7 +186,7 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
                   </p>
                 </div>
                 <div className="rounded-control bg-surface-2 px-3 py-2">
-                  <p className="text-xs text-ink-3">{durLabel} after 1,500 kJ (latest 90d)</p>
+                  <p className="text-xs text-ink-3">{durLabel} after 20 kJ/kg (latest 90d)</p>
                   <p className="text-base font-semibold text-ink tabular">
                     {f15Latest != null ? `${fmtNumber(f15Latest)} W` : DASH}
                     {ret15 != null && (
@@ -196,7 +197,7 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
                   </p>
                 </div>
                 <div className="rounded-control bg-surface-2 px-3 py-2">
-                  <p className="text-xs text-ink-3">{durLabel} after 2,000 kJ (latest 90d)</p>
+                  <p className="text-xs text-ink-3">{durLabel} after 30 kJ/kg (latest 90d)</p>
                   <p className="text-base font-semibold text-ink tabular">
                     {f20Latest != null ? `${fmtNumber(f20Latest)} W` : DASH}
                     {ret20 != null && (
@@ -209,9 +210,9 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
               </div>
             )}
             <div className="mb-1 flex flex-wrap gap-x-4 gap-y-1.5">
-              <LegendItem shape="line" color={c.muted} label="Fresh (0 kJ)" />
-              <LegendItem shape="line" color={cat[1]!} label="After 1,500 kJ" />
-              <LegendItem shape="line" color={cat[0]!} label="After 2,000 kJ" />
+              <LegendItem shape="line" color={c.muted} label="Fresh (0 kJ/kg)" />
+              <LegendItem shape="line" color={cat[1]!} label="After 20 kJ/kg" />
+              <LegendItem shape="line" color={cat[0]!} label="After 30 kJ/kg" />
             </div>
             <Chart
               option={option}

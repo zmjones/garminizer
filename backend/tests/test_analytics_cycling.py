@@ -52,6 +52,20 @@ def test_fit_cp_wprime_ignores_submaximal_long_durations() -> None:
     assert model.predict_power(60) < 600.0
 
 
+def test_durability_splits_tolerate_brief_dropouts_and_support_kj_per_kg() -> None:
+    # 75 kg rider: 20 kJ/kg = 1500 kJ (7500 s at 200 W), followed by 20 min at 250 W with a
+    # 5-second power-meter NaN dropout in the middle (must NOT void the 20-min window).
+    p = np.concatenate([np.full(7600, 200.0), np.full(1200, 250.0)])
+    p[8000:8005] = np.nan
+    splits = durability_splits(p, weight_kg=75.0, thresholds_kj_per_kg=(20,))
+    assert len(splits) == 1
+    assert splits[0].after_kj == 20
+    assert splits[0].best_300s_w == pytest.approx(250.0, abs=0.5)
+    assert splits[0].best_1200s_w is not None
+    # 5 missing seconds count as 0 W -> 250 * (1195 / 1200) = 248.96 W
+    assert splits[0].best_1200s_w == pytest.approx(249.0, abs=0.5)
+
+
 def test_estimate_cycling_vo2max() -> None:
     mmp = {300: 345.0, 360: 340.0}
     vo2 = estimate_cycling_vo2max(mmp, weight_kg=75.0)

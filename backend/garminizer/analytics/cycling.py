@@ -262,15 +262,23 @@ def w_prime_balance(
     return out, round(min_pct, 1), matches
 
 
-def _best_window_index(values_1hz: FloatArray, duration_s: int) -> tuple[int, float] | None:
-    """Start index and best mean of a NaN-free window of length ``duration_s``."""
+def _best_window_index(
+    values_1hz: FloatArray, duration_s: int, *, max_missing_frac: float = 0.05
+) -> tuple[int, float] | None:
+    """Start index and best mean over ``duration_s`` seconds (missing <= ``max_missing_frac``).
+
+    Missing/dropout samples within the allowed tolerance count as 0 W in the numerator while
+    dividing by the full ``duration_s`` (standard cycling MMP convention), so a brief dropout
+    never inflates power and a 1-second blip never voids a 20-minute climb.
+    """
     n = values_1hz.size
     if duration_s < 1 or duration_s > n:
         return None
     finite = np.isfinite(values_1hz)
     csum = np.concatenate(([0.0], np.cumsum(np.where(finite, values_1hz, 0.0))))
     cbad = np.concatenate(([0], np.cumsum(~finite)))
-    clean = (cbad[duration_s:] - cbad[:-duration_s]) == 0
+    max_bad = int(duration_s * max_missing_frac) if duration_s >= 30 else 0
+    clean = (cbad[duration_s:] - cbad[:-duration_s]) <= max_bad
     if not clean.any():
         return None
     means = np.where(clean, (csum[duration_s:] - csum[:-duration_s]) / duration_s, -np.inf)
@@ -383,18 +391,32 @@ def ride_vam_peaks(
 def durability_splits(
     power_1hz: ArrayLike,
     thresholds_kj: Iterable[int] = DURABILITY_KJ_THRESHOLDS,
+    *,
+    weight_kg: float | None = None,
+    thresholds_kj_per_kg: Iterable[int] | None = None,
 ) -> list[DurabilitySplit]:
-    """Best 5-min and 20-min power after burning at least ``after_kj`` kilojoules."""
+    """Best 5-min and 20-min power after burning prior work (in kJ or kJ/kg).
+
+    When ``thresholds_kj_per_kg`` and a valid ``weight_kg`` are given, each threshold is
+    evaluated at ``kj_per_kg * weight_kg`` kilojoules and ``DurabilitySplit.after_kj`` stores
+    the kJ/kg bucket (or absolute kJ when ``thresholds_kj_per_kg`` is not used).
+    """
     p = np.asarray(power_1hz, dtype=np.float64).ravel()
     if p.size < 300:
         return []
     cum_kj = np.cumsum(np.where(np.isfinite(p) & (p > 0), p, 0.0)) / 1000.0
     total_kj = float(cum_kj[-1]) if cum_kj.size else 0.0
+    use_rel = thresholds_kj_per_kg is not None and weight_kg is not None and weight_kg > 25.0
+    pairs: list[tuple[int, float]] = (
+        [(int(k), float(k) * float(weight_kg)) for k in thresholds_kj_per_kg]  # type: ignore[arg-type, union-attr]
+        if use_rel
+        else [(int(k), float(k)) for k in thresholds_kj]
+    )
     out: list[DurabilitySplit] = []
-    for kj in thresholds_kj:
-        if kj > 0 and total_kj < kj:
+    for label_val, target_kj in pairs:
+        if target_kj > 0 and total_kj < target_kj:
             continue
-        start = 0 if kj == 0 else int(np.searchsorted(cum_kj, float(kj), side="left"))
+        start = 0 if target_kj <= 0 else int(np.searchsorted(cum_kj, target_kj, side="left"))
         tail = p[start:]
         if tail.size < 300:
             continue
@@ -403,5 +425,5 @@ def durability_splits(
         b5 = round(h5[1], 1) if h5 is not None and h5[1] > 0 else None
         b20 = round(h20[1], 1) if h20 is not None and h20[1] > 0 else None
         if b5 is not None or b20 is not None:
-            out.append(DurabilitySplit(after_kj=int(kj), best_300s_w=b5, best_1200s_w=b20))
+            out.append(DurabilitySplit(after_kj=label_val, best_300s_w=b5, best_1200s_w=b20))
     return out
