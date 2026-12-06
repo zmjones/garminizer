@@ -67,6 +67,7 @@ import {
   type MapMetric,
   type Streams,
 } from "./streams";
+import { ActivityNotes } from "./ActivityNotes";
 import { CyclingAnalysis } from "./CyclingAnalysis";
 
 function SelectionStatsBar({
@@ -1051,6 +1052,7 @@ export default function ActivityPage() {
           <BestEfforts d={d} />
         </div>
         <div className="flex flex-col gap-5 xl:col-span-2">
+          <ActivityNotes d={d} />
           <Facts d={d} />
           <DataHygieneCard d={d} />
           <Zones d={d} />

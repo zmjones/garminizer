@@ -537,6 +537,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Notes
+         * @description List training notes, optionally filtered by date range, category, activity, or keyword.
+         */
+        get: operations["list_notes_api_notes_get"];
+        put?: never;
+        /**
+         * Create Note
+         * @description Create a training note, optionally linked to an activity.
+         */
+        post: operations["create_note_api_notes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/notes/{note_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Note
+         * @description Delete a training note.
+         */
+        delete: operations["delete_note_api_notes__note_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Note
+         * @description Update an existing training note.
+         */
+        patch: operations["update_note_api_notes__note_id__patch"];
+        trace?: never;
+    };
+    "/api/notes/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Notes
+         * @description Bulk-upsert training notes and optionally auto-link them to activities on the same day.
+         */
+        post: operations["import_notes_api_notes_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nutrition/daily": {
         parameters: {
             query?: never;
@@ -1809,6 +1877,25 @@ export interface components {
             visceral_fat: number | null;
             /** Weight Kg */
             weight_kg: number;
+        };
+        /** BulkNoteImportIn */
+        BulkNoteImportIn: {
+            /**
+             * Auto Match
+             * @default true
+             */
+            auto_match: boolean;
+            /** Notes */
+            notes: components["schemas"]["TrainingNoteIn"][];
+        };
+        /** BulkNoteImportOut */
+        BulkNoteImportOut: {
+            /** Inserted */
+            inserted: number;
+            /** Matched Activities */
+            matched_activities: number;
+            /** Updated */
+            updated: number;
         };
         /** CadenceBinOut */
         CadenceBinOut: {
@@ -4604,6 +4691,72 @@ export interface components {
             /** Tsb */
             tsb: number;
         };
+        /** TrainingNoteIn */
+        TrainingNoteIn: {
+            /** Activity Id */
+            activity_id?: number | null;
+            /** Body */
+            body: string;
+            /**
+             * Category
+             * @default cycling
+             * @enum {string}
+             */
+            category: "cycling" | "lifting" | "general";
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Title */
+            title?: string | null;
+        };
+        /** TrainingNoteOut */
+        TrainingNoteOut: {
+            /** Activity Id */
+            activity_id?: number | null;
+            /** Activity Name */
+            activity_name?: string | null;
+            /** Body */
+            body: string;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "cycling" | "lifting" | "general";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Note Id */
+            note_id: number;
+            /** Title */
+            title?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** TrainingNotePatch */
+        TrainingNotePatch: {
+            /** Activity Id */
+            activity_id?: number | null;
+            /** Body */
+            body?: string | null;
+            /** Category */
+            category?: ("cycling" | "lifting" | "general") | null;
+            /** Day */
+            day?: string | null;
+            /** Title */
+            title?: string | null;
+        };
         /** TrainingStatusPoint */
         TrainingStatusPoint: {
             /** Acute Load */
@@ -6010,6 +6163,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Meta"];
+                };
+            };
+        };
+    };
+    list_notes_api_notes_get: {
+        parameters: {
+            query?: {
+                activity_id?: number | null;
+                category?: ("cycling" | "lifting" | "general") | null;
+                end?: string | null;
+                include_same_day?: boolean;
+                limit?: number;
+                q?: string | null;
+                start?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingNoteOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_note_api_notes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrainingNoteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingNoteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_note_api_notes__note_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                note_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_note_api_notes__note_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                note_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrainingNotePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingNoteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_notes_api_notes_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkNoteImportIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkNoteImportOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

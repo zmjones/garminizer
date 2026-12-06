@@ -291,6 +291,21 @@ Original activity files as downloaded (zip containing FIT).
 | sha256 | text | no |  |
 | fetched_at | datetime | no |  |
 
+### `training_note`
+
+Qualitative training, race, and lifting notes, optionally linked to an activity.
+
+| Column | Type | Null | Description |
+|---|---|---|---|
+| **note_id** | bigint | no | Note ID (generated) |
+| day | date | no | Athlete's local calendar date |
+| activity_id | bigint | yes | Linked Garmin activity, if any |
+| category | text | no | cycling \| lifting \| general |
+| title | text | yes | Short heading, e.g. 'tnr', '4 x 5 @ 313', '345 backsquat' |
+| body | text | no | Full free-text / markdown note |
+| created_at | datetime | no | When the note was created |
+| updated_at | datetime | no | Last update timestamp |
+
 ## Daily wellness & sleep
 
 ### `daily_summary`

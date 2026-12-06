@@ -28,6 +28,7 @@ GROUPS: list[tuple[str, list[str]]] = [
             "activity_zone",
             "activity_weather",
             "activity_file",
+            "training_note",
         ],
     ),
     (

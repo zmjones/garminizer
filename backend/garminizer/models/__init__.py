@@ -18,6 +18,7 @@ from garminizer.models.analytics import (
 )
 from garminizer.models.body import Badge, BloodPressure, BodyComposition, Goal, PersonalRecord
 from garminizer.models.core import ActivityGear, AppSetting, Athlete, Device, Gear, RawPayload
+from garminizer.models.notes import TrainingNote
 from garminizer.models.nutrition import Meal, MealItem
 from garminizer.models.performance import (
     EnduranceScore,
@@ -84,6 +85,7 @@ __all__ = [
     "SyncCursor",
     "SyncError",
     "SyncRun",
+    "TrainingNote",
     "TrainingReadiness",
     "TrainingStatus",
 ]

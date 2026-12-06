@@ -1,5 +1,6 @@
 /** Track & racing: sprint/anaerobic progression, force-velocity cadence profile, race log. */
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { api } from "@/api/client";
 import { Chart, type ChartOption } from "@/components/Chart";
@@ -377,9 +378,172 @@ export default function TrackPage() {
                 </table>
               </div>
             </Card>
+
+            <TrackNotesCard start={start} end={end} />
           </>
         )}
       </QueryState>
     </div>
+  );
+}
+
+function TrackNotesCard({ start, end }: { start: string; end: string }) {
+  const qc = useQueryClient();
+  const [cat, setCat] = useState<"all" | "cycling" | "lifting">("all");
+  const [search, setSearch] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [newDay, setNewDay] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newCat, setNewCat] = useState<"cycling" | "lifting" | "general">("cycling");
+  const [newTitle, setNewTitle] = useState("");
+  const [newBody, setNewBody] = useState("");
+
+  const q = api.useQuery("get", "/api/notes", {
+    params: {
+      query: {
+        start,
+        end,
+        category: cat === "all" ? undefined : cat,
+        q: search.trim() || undefined,
+        limit: 40,
+      },
+    },
+  });
+
+  const createMut = api.useMutation("post", "/api/notes", {
+    onSuccess: () => {
+      setAdding(false);
+      setNewTitle("");
+      setNewBody("");
+      void qc.invalidateQueries({ queryKey: ["get", "/api/notes"] });
+    },
+  });
+
+  const notes = q.data ?? [];
+
+  return (
+    <Card
+      title={`Training & race notes (${notes.length})`}
+      subtitle="Search your race journals, interval notes, and lifting log (also available to AI agents via MCP)"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            size="sm"
+            label="Note category"
+            value={cat}
+            onChange={(v) => setCat(v as "all" | "cycling" | "lifting")}
+            options={[
+              { value: "all", label: "All" },
+              { value: "cycling", label: "Cycling" },
+              { value: "lifting", label: "Lifting" },
+            ]}
+          />
+          <button
+            type="button"
+            onClick={() => setAdding((v) => !v)}
+            className="rounded-control border border-line bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+          >
+            {adding ? "Close" : "+ Add note"}
+          </button>
+        </div>
+      }
+    >
+      <div className="mb-3 flex gap-2">
+        <input
+          type="search"
+          placeholder="Filter notes (e.g. keirin, 64 x 17, squat, hamstring)..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="w-full rounded-control border border-line bg-surface-2 px-3 py-1.5 text-xs text-ink placeholder:text-ink-3"
+        />
+      </div>
+
+      {adding && (
+        <div className="mb-4 flex flex-col gap-2 rounded-card border border-line bg-surface-2 p-3">
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="date"
+              value={newDay}
+              onChange={(e) => setNewDay(e.target.value)}
+              className="rounded-control border border-line bg-surface px-2 py-1 text-xs text-ink"
+            />
+            <select
+              value={newCat}
+              onChange={(e) => setNewCat(e.target.value as "cycling" | "lifting" | "general")}
+              className="rounded-control border border-line bg-surface px-2 py-1 text-xs text-ink"
+            >
+              <option value="cycling">Cycling</option>
+              <option value="lifting">Lifting</option>
+              <option value="general">General</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Title (e.g. tnr, 4 x 5 @ 320, squats)"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              className="flex-1 rounded-control border border-line bg-surface px-2.5 py-1 text-xs text-ink"
+            />
+          </div>
+          <textarea
+            rows={4}
+            placeholder="Write your race, workout, or lifting notes..."
+            value={newBody}
+            onChange={(e) => setNewBody(e.target.value)}
+            className="w-full rounded-control border border-line bg-surface p-2 text-xs text-ink"
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={createMut.isPending || !newBody.trim()}
+              onClick={() =>
+                createMut.mutate({
+                  body: {
+                    day: newDay,
+                    category: newCat,
+                    title: newTitle.trim() || null,
+                    body: newBody.trim(),
+                  },
+                })
+              }
+              className="rounded-control bg-ink px-3 py-1 text-xs font-medium text-surface disabled:opacity-50"
+            >
+              {createMut.isPending ? "Saving..." : "Save note"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {notes.length === 0 ? (
+        <p className="py-6 text-center text-xs text-ink-3">No notes match this filter.</p>
+      ) : (
+        <div className="flex max-h-[460px] flex-col gap-2.5 overflow-y-auto pr-1">
+          {notes.map((n) => (
+            <div
+              key={n.note_id}
+              className="rounded-card border border-line bg-surface-2 p-3 text-xs"
+            >
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-ink-2 tabular">{fmtDate(n.day)}</span>
+                  <span className="rounded-pill bg-surface px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-2">
+                    {n.category}
+                  </span>
+                  {n.title && <span className="font-semibold text-ink">{n.title}</span>}
+                </div>
+                {n.activity_id != null && (
+                  <Link
+                    to="/activities/$activityId"
+                    params={{ activityId: String(n.activity_id) }}
+                    className="text-[11px] font-medium text-ink-2 hover:underline"
+                  >
+                    {n.activity_name ?? `Activity #${n.activity_id}`} →
+                  </Link>
+                )}
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed text-ink-2">{n.body}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }

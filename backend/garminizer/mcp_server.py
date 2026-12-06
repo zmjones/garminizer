@@ -24,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -63,7 +63,11 @@ checkpoint. After every logged meal show the energy balance that log_meal return
 (energy_balance; other days: get_energy_balance) as a short table: intake, baseline (rest +
 everyday life), training (active calories only), total burn, balance (negative = deficit) and
 the goal's daily target; say so while the day is not over. The week matters more than a single
-day. Weigh-ins and activities arrive from Garmin automatically every hour."""
+day. Weigh-ins and activities arrive from Garmin automatically every hour.
+
+Training notes & activity context (search_training_notes, get_activity_context, add_training_note):
+use these when reviewing rides/races or planning training to read the user's qualitative notes
+(race tactics, bike fit, soreness, lifting logs) alongside Garmin power/HR metrics."""
 
 ESTIMATION_GUIDE = """\
 How to estimate (photo or description):
@@ -362,6 +366,7 @@ def build_server(
     _register_day_tools(server, rt)
     _register_target_tools(server, rt)
     _register_goal_tools(server, rt)
+    _register_note_tools(server, rt)
 
     @server.prompt(
         name="log-meal-from-photo",
@@ -730,6 +735,239 @@ def _register_goal_tools(server: MCPServer[Any], rt: _Runtime) -> None:
             d = parse_day(day, clock.zone, clock.now_utc())
             goal_service.set_checkpoint(s, d, accepted=accepted)
             return {"saved": True, **compact_goal(goal_service.view(s, clock=clock), 7)}
+
+
+def _register_note_tools(server: MCPServer[Any], rt: _Runtime) -> None:
+    @server.tool(
+        name="search_training_notes",
+        title="Search training and race notes",
+        description=(
+            "Search the user's qualitative cycling, track race, and lifting notes by keyword, "
+            "category ('cycling' | 'lifting' | 'general'), date range, or activity_id. Returns "
+            "each note along with summary metrics of any linked Garmin activity."
+        ),
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    def search_training_notes(
+        query: Annotated[
+            str | None, Field(description="Optional case-insensitive substring to match")
+        ] = None,
+        category: Annotated[
+            str | None, Field(description="Optional filter: 'cycling', 'lifting', or 'general'")
+        ] = None,
+        start_day: Annotated[str | None, Field(description="Start date 'YYYY-MM-DD'")] = None,
+        end_day: Annotated[str | None, Field(description="End date 'YYYY-MM-DD'")] = None,
+        activity_id: Annotated[int | None, Field(description="Filter to one activity_id")] = None,
+        limit: Annotated[int, Field(ge=1, le=50, description="Max notes to return")] = 20,
+    ) -> dict[str, Any]:
+        with rt.transaction() as s:
+            clock = rt.clock(s)
+            cat: str | None = None
+            if category:
+                cat = category.strip().lower()
+                if cat not in ("cycling", "lifting", "general"):
+                    raise ToolError("category must be 'cycling', 'lifting', or 'general'")
+            params: dict[str, Any] = {
+                "q": f"%{query.strip()}%" if query and query.strip() else None,
+                "cat": cat,
+                "d0": parse_day(start_day, clock.zone, clock.now_utc()) if start_day else None,
+                "d1": parse_day(end_day, clock.zone, clock.now_utc()) if end_day else None,
+                "aid": activity_id,
+                "limit": limit,
+            }
+            sql = text(
+                """
+                SELECT n.note_id, n.day, n.category, n.title, n.body, n.activity_id,
+                       COALESCE(a.strava_name, a.name) AS activity_name,
+                       a.sport_group, a.duration_s, a.avg_power_w, a.norm_power_w, a.avg_hr
+                FROM garmin.training_note n
+                LEFT JOIN garmin.activity a ON a.activity_id = n.activity_id
+                WHERE (CAST(:q AS text) IS NULL
+                       OR COALESCE(n.title, '') ILIKE CAST(:q AS text)
+                       OR n.body ILIKE CAST(:q AS text))
+                  AND (CAST(:cat AS text) IS NULL OR n.category = CAST(:cat AS text))
+                  AND (CAST(:d0 AS date) IS NULL OR n.day >= CAST(:d0 AS date))
+                  AND (CAST(:d1 AS date) IS NULL OR n.day <= CAST(:d1 AS date))
+                  AND (CAST(:aid AS bigint) IS NULL OR n.activity_id = CAST(:aid AS bigint))
+                ORDER BY n.day DESC, n.note_id DESC
+                LIMIT :limit
+                """
+            )
+            items = [
+                {
+                    "note_id": r["note_id"],
+                    "day": r["day"].isoformat(),
+                    "category": r["category"],
+                    "title": r["title"],
+                    "body": r["body"],
+                    "activity_id": r["activity_id"],
+                    "activity_name": r["activity_name"],
+                    "sport_group": r["sport_group"],
+                    "duration_min": round(r["duration_s"] / 60.0, 1)
+                    if r["duration_s"] is not None
+                    else None,
+                    "avg_power_w": round(r["avg_power_w"], 0)
+                    if r["avg_power_w"] is not None
+                    else None,
+                    "np_w": round(r["norm_power_w"], 0) if r["norm_power_w"] is not None else None,
+                    "avg_hr": round(r["avg_hr"], 0) if r["avg_hr"] is not None else None,
+                }
+                for r in s.execute(sql, params).mappings()
+            ]
+            return {"count": len(items), "notes": items}
+
+    @server.tool(
+        name="get_activity_context",
+        title="Get full coaching context for an activity",
+        description=(
+            "Return metrics, gear, peak power efforts (1s..20m), all notes attached to this "
+            "activity, and any nearby lifting/training notes within +/- 2 days so an agent can "
+            "understand both numbers and qualitative context."
+        ),
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    def get_activity_context(
+        activity_id: Annotated[int, Field(description="Garmin activity_id")],
+    ) -> dict[str, Any]:
+        with rt.transaction() as s:
+            act = (
+                s.execute(
+                    text(
+                        """
+                        SELECT activity_id, start_time_local::date AS day,
+                               COALESCE(strava_name, name) AS name, sport_group,
+                               duration_s, distance_m, avg_power_w, norm_power_w,
+                               avg_hr, max_hr, max_cadence, strava_workout_type
+                        FROM garmin.activity WHERE activity_id = :id
+                        """
+                    ),
+                    {"id": activity_id},
+                )
+                .mappings()
+                .first()
+            )
+            if act is None:
+                raise ToolError(f"activity {activity_id} not found")
+            peaks = {
+                f"{int(r['duration_s'])}s": round(float(r["value"]), 1)
+                for r in s.execute(
+                    text(
+                        """
+                        SELECT duration_s, value FROM garmin.activity_best_effort
+                        WHERE activity_id = :id AND metric = 'power'
+                          AND duration_s IN (1, 5, 15, 30, 60, 180, 300, 1200)
+                        ORDER BY duration_s
+                        """
+                    ),
+                    {"id": activity_id},
+                ).mappings()
+            }
+            gear = [
+                str(r["display_name"])
+                for r in s.execute(
+                    text(
+                        """
+                        SELECT g.display_name FROM garmin.activity_gear ag
+                        JOIN garmin.gear g ON g.uuid = ag.gear_uuid
+                        WHERE ag.activity_id = :id
+                        """
+                    ),
+                    {"id": activity_id},
+                ).mappings()
+                if r["display_name"]
+            ]
+            d = act["day"]
+            notes = [
+                {
+                    "note_id": r["note_id"],
+                    "day": r["day"].isoformat(),
+                    "category": r["category"],
+                    "title": r["title"],
+                    "body": r["body"],
+                    "linked": r["activity_id"] == activity_id,
+                }
+                for r in s.execute(
+                    text(
+                        """
+                        SELECT note_id, day, category, title, body, activity_id
+                        FROM garmin.training_note
+                        WHERE activity_id = :id
+                           OR day BETWEEN :d0 AND :d1
+                        ORDER BY (activity_id = :id) DESC, day DESC
+                        """
+                    ),
+                    {"id": activity_id, "d0": d - timedelta(days=2), "d1": d + timedelta(days=2)},
+                ).mappings()
+            ]
+            return {
+                "activity": {
+                    "activity_id": act["activity_id"],
+                    "day": d.isoformat(),
+                    "name": act["name"],
+                    "sport_group": act["sport_group"],
+                    "is_strava_race": act["strava_workout_type"] == 11,
+                    "duration_min": round(act["duration_s"] / 60.0, 1)
+                    if act["duration_s"] is not None
+                    else None,
+                    "distance_km": round(act["distance_m"] / 1000.0, 1)
+                    if act["distance_m"] is not None
+                    else None,
+                    "avg_power_w": act["avg_power_w"],
+                    "np_w": act["norm_power_w"],
+                    "avg_hr": act["avg_hr"],
+                    "max_cadence": act["max_cadence"],
+                    "gear": gear,
+                    "power_peaks_w": peaks,
+                },
+                "notes": notes,
+            }
+
+    @server.tool(
+        name="add_training_note",
+        title="Add a training or race note",
+        description=(
+            "Save a qualitative cycling, race, or lifting note for a date (optionally linked to "
+            "an activity_id) so future training reviews have the context."
+        ),
+        annotations=ADDITIVE,
+        structured_output=False,
+    )
+    def add_training_note(
+        day: Annotated[str, Field(description="'YYYY-MM-DD', 'today', or 'yesterday'")],
+        body: Annotated[str, Field(description="Note content (tactics, sets/reps, feel, fit)")],
+        category: Annotated[
+            str, Field(description="'cycling', 'lifting', or 'general'")
+        ] = "cycling",
+        title: Annotated[str | None, Field(description="Optional short heading")] = None,
+        activity_id: Annotated[int | None, Field(description="Optional linked activity_id")] = None,
+    ) -> dict[str, Any]:
+        cat = category.strip().lower()
+        if cat not in ("cycling", "lifting", "general"):
+            raise ToolError("category must be 'cycling', 'lifting', or 'general'")
+        from garminizer.models.notes import TrainingNote  # noqa: PLC0415
+
+        with rt.transaction() as s:
+            clock = rt.clock(s)
+            d = parse_day(day, clock.zone, clock.now_utc())
+            note = TrainingNote(
+                day=d,
+                activity_id=activity_id,
+                category=cat,
+                title=title.strip() if title else None,
+                body=body.strip(),
+            )
+            s.add(note)
+            s.flush()
+            return {
+                "saved": True,
+                "note_id": note.note_id,
+                "day": d.isoformat(),
+                "category": cat,
+                "title": note.title,
+                "activity_id": note.activity_id,
+            }
 
 
 def main(env_file: Path | None = None) -> None:
