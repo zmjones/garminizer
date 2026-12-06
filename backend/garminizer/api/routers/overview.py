@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query
 from pydantic import AfterValidator, Field
 from sqlalchemy.orm import Session
 
+from garminizer.analytics.cycling import fit_cp_wprime
 from garminizer.analytics.stats import streaks
 from garminizer.api.activity_sql import SUMMARY_COLUMNS, moving_time
 from garminizer.api.deps import ClockDep, SessionDep, data_bounds, one, rows
@@ -109,6 +110,19 @@ class OverviewFitness(Model):
 class OverviewVo2max(Model):
     running: float | None
     delta_30d: float | None
+    cycling: float | None = None
+    cycling_delta_30d: float | None = None
+
+
+class OverviewCyclingPerformance(Model):
+    cp_w: float | None
+    cp_wkg: float | None
+    w_prime_kj: float | None
+    pred_5m_w: float | None
+    pred_5m_wkg: float | None
+    pred_20m_w: float | None
+    pred_20m_wkg: float | None
+    weight_kg: float | None
 
 
 class OverviewRacePredictions(Model):
@@ -150,6 +164,7 @@ class OverviewToday(Model):
     training_status: OverviewTrainingStatus | None
     fitness: OverviewFitness
     vo2max: OverviewVo2max
+    cycling_performance: OverviewCyclingPerformance | None = None
     race_predictions: OverviewRacePredictions | None
     week: OverviewWeek
     recent_activities: list[ActivitySummary]
@@ -180,6 +195,108 @@ def _daily(session: Session, day: date) -> dict[str, Any]:
         monday=monday,
     )
     return r or {}
+
+
+def _vo2max(session: Session, day: date) -> OverviewVo2max:
+    """Latest cycling & running VO2max (merging max_metric and activity readings) + 30d deltas."""
+    d30 = day - timedelta(days=30)
+    r = one(
+        session,
+        """
+        WITH run_v AS (
+          SELECT day, vo2max_running AS v FROM garmin.max_metric WHERE vo2max_running IS NOT NULL
+          UNION ALL
+          SELECT start_time_local::date AS day, vo2max AS v FROM garmin.activity
+          WHERE sport_group = 'run' AND vo2max IS NOT NULL
+        ),
+        cyc_v AS (
+          SELECT day, vo2max_cycling AS v FROM garmin.max_metric WHERE vo2max_cycling IS NOT NULL
+          UNION ALL
+          SELECT start_time_local::date AS day, vo2max AS v FROM garmin.activity
+          WHERE sport_group = 'ride' AND vo2max IS NOT NULL
+        )
+        SELECT (SELECT v FROM run_v WHERE day <= :day ORDER BY day DESC LIMIT 1) AS run_now,
+               (SELECT v FROM run_v WHERE day <= :d30 ORDER BY day DESC LIMIT 1) AS run_before,
+               (SELECT v FROM cyc_v WHERE day <= :day ORDER BY day DESC LIMIT 1) AS cyc_now,
+               (SELECT v FROM cyc_v WHERE day <= :d30 ORDER BY day DESC LIMIT 1) AS cyc_before
+        """,
+        day=day,
+        d30=d30,
+    )
+    run_now = float(r["run_now"]) if r and r["run_now"] is not None else None
+    run_before = float(r["run_before"]) if r and r["run_before"] is not None else None
+    cyc_now = float(r["cyc_now"]) if r and r["cyc_now"] is not None else None
+    cyc_before = float(r["cyc_before"]) if r and r["cyc_before"] is not None else None
+    return OverviewVo2max(
+        running=round(run_now, 1) if run_now is not None else None,
+        delta_30d=(
+            round(run_now - run_before, 2)
+            if run_now is not None and run_before is not None
+            else None
+        ),
+        cycling=round(cyc_now, 1) if cyc_now is not None else None,
+        cycling_delta_30d=(
+            round(cyc_now - cyc_before, 2)
+            if cyc_now is not None and cyc_before is not None
+            else None
+        ),
+    )
+
+
+def _cycling_performance(session: Session, day: date) -> OverviewCyclingPerformance | None:
+    """90-day modeled CP, W', and predicted 5-min / 20-min power (W and W/kg) as of ``day``."""
+    mmp_rows = rows(
+        session,
+        """
+        SELECT b.duration_s, MAX(b.value) AS value
+        FROM garmin.activity_best_effort b
+        JOIN garmin.activity a ON a.activity_id = b.activity_id
+        WHERE a.sport_group = 'ride'
+          AND NOT a.exclude_power
+          AND b.metric = 'power'
+          AND b.duration_s BETWEEN 120 AND 1200
+          AND a.start_time_local::date BETWEEN :start AND :day
+        GROUP BY b.duration_s
+        """,
+        start=day - timedelta(days=89),
+        day=day,
+    )
+    if not mmp_rows:
+        return None
+    fit = fit_cp_wprime({int(r["duration_s"]): float(r["value"]) for r in mmp_rows})
+    if fit is None:
+        return None
+    w_row = one(
+        session,
+        """
+        SELECT COALESCE(
+          (SELECT weight_kg FROM garmin.body_composition
+           WHERE weight_kg IS NOT NULL AND measured_at::date <= :day
+           ORDER BY measured_at DESC LIMIT 1),
+          (SELECT weight_kg FROM garmin.body_composition
+           WHERE weight_kg IS NOT NULL ORDER BY measured_at ASC LIMIT 1),
+          (SELECT weight_kg FROM garmin.athlete WHERE id = 1)
+        ) AS weight_kg
+        """,
+        day=day,
+    )
+    wt = float(w_row["weight_kg"]) if w_row and w_row.get("weight_kg") is not None else None
+
+    def _wkg(w: float) -> float | None:
+        return round(w / wt, 2) if wt and wt > 0 else None
+
+    p5 = round(fit.predict_power(300), 1)
+    p20 = round(fit.predict_power(1200), 1)
+    return OverviewCyclingPerformance(
+        cp_w=fit.cp_w,
+        cp_wkg=_wkg(fit.cp_w),
+        w_prime_kj=round(fit.w_prime_j / 1000.0, 1),
+        pred_5m_w=p5,
+        pred_5m_wkg=_wkg(p5),
+        pred_20m_w=p20,
+        pred_20m_wkg=_wkg(p20),
+        weight_kg=round(wt, 1) if wt is not None else None,
+    )
 
 
 def _week(session: Session, day: date) -> OverviewWeek:
@@ -250,19 +367,8 @@ def overview(
         d28=day - timedelta(days=28),
         **p,
     )
-    vo2 = one(
-        session,
-        """
-        SELECT (SELECT vo2max_running FROM garmin.max_metric
-                WHERE day <= :day AND vo2max_running IS NOT NULL
-                ORDER BY day DESC LIMIT 1) AS running,
-               (SELECT vo2max_running FROM garmin.max_metric
-                WHERE day <= :d30 AND vo2max_running IS NOT NULL
-                ORDER BY day DESC LIMIT 1) AS before
-        """,
-        d30=day - timedelta(days=30),
-        **p,
-    )
+    vo2max = _vo2max(session, day)
+    cycling_perf = _cycling_performance(session, day)
     race = one(
         session,
         "SELECT time_5k_s, time_10k_s, time_half_s, time_marathon_s FROM garmin.race_prediction "
@@ -295,8 +401,6 @@ def overview(
         day_excl=day + timedelta(days=1),
     )
     current, longest, _ = streaks([r["d"] for r in active_days], today=day)
-    running = vo2["running"] if vo2 else None
-    before = vo2["before"] if vo2 else None
     return OverviewToday(
         day=day,
         readiness=OverviewReadiness(**readiness) if readiness else None,
@@ -324,12 +428,8 @@ def overview(
         fitness=OverviewFitness(**fitness)
         if fitness
         else OverviewFitness(ctl=None, atl=None, tsb=None, ctl_delta_28d=None),
-        vo2max=OverviewVo2max(
-            running=running,
-            delta_30d=round(running - before, 2)
-            if running is not None and before is not None
-            else None,
-        ),
+        vo2max=vo2max,
+        cycling_performance=cycling_perf,
         race_predictions=OverviewRacePredictions(**race) if race else None,
         week=_week(session, day),
         recent_activities=[ActivitySummary(**r) for r in recent],

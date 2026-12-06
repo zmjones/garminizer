@@ -3255,6 +3255,25 @@ export interface components {
             /** Value */
             value: number;
         };
+        /** OverviewCyclingPerformance */
+        OverviewCyclingPerformance: {
+            /** Cp W */
+            cp_w: number | null;
+            /** Cp Wkg */
+            cp_wkg: number | null;
+            /** Pred 5M W */
+            pred_5m_w: number | null;
+            /** Pred 5M Wkg */
+            pred_5m_wkg: number | null;
+            /** Pred 20M W */
+            pred_20m_w: number | null;
+            /** Pred 20M Wkg */
+            pred_20m_wkg: number | null;
+            /** W Prime Kj */
+            w_prime_kj: number | null;
+            /** Weight Kg */
+            weight_kg: number | null;
+        };
         /** OverviewFitness */
         OverviewFitness: {
             /** Atl */
@@ -3385,6 +3404,7 @@ export interface components {
         /** OverviewToday */
         OverviewToday: {
             body_battery: components["schemas"]["OverviewBodyBattery"];
+            cycling_performance?: components["schemas"]["OverviewCyclingPerformance"] | null;
             /**
              * Day
              * Format: date
@@ -3427,6 +3447,10 @@ export interface components {
         };
         /** OverviewVo2max */
         OverviewVo2max: {
+            /** Cycling */
+            cycling?: number | null;
+            /** Cycling Delta 30D */
+            cycling_delta_30d?: number | null;
             /** Delta 30D */
             delta_30d: number | null;
             /** Running */

@@ -311,50 +311,108 @@ const RACES = [
 
 export function PerformanceCard({
   v,
+  cycling,
   races,
   className,
 }: {
   v: Overview["vo2max"];
+  cycling: Overview["cycling_performance"];
   races: Overview["race_predictions"];
   className?: string;
 }) {
   const units = useUnits();
+  const showCycling = v.cycling != null || cycling != null;
+  const vo2Val = showCycling ? (v.cycling ?? null) : v.running;
+  const vo2Delta = showCycling ? (v.cycling_delta_30d ?? null) : v.delta_30d;
+
   return (
-    <Card title="Running performance" className={className}>
+    <Card title={showCycling ? "Cycling performance" : "Running performance"} className={className}>
       <div className="flex flex-col gap-4">
         <div>
-          <p className="text-xs text-ink-3">VO2 max</p>
-          <BigValue value={v.running !== null ? fmtNumber(v.running, 1) : DASH} unit="ml/kg/min">
+          <p className="text-xs text-ink-3">{showCycling ? "VO2 max (cycling)" : "VO2 max"}</p>
+          <BigValue value={vo2Val !== null ? fmtNumber(vo2Val, 1) : DASH} unit="ml/kg/min">
             <Delta
-              value={v.delta_30d === null ? null : Math.round(v.delta_30d * 10) / 10}
-              text={`${fmtDelta(v.delta_30d, 1)} in 30 days`}
+              value={vo2Delta === null ? null : Math.round(vo2Delta * 10) / 10}
+              text={`${fmtDelta(vo2Delta, 1)} in 30 days`}
               direction="up-good"
             />
           </BigValue>
         </div>
-        <div className="border-t border-line pt-3">
-          <h3 className="mb-2 text-xs font-semibold text-ink">Race predictions</h3>
-          {!races ? (
-            <EmptyState title="No race predictions yet" />
-          ) : (
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-              {RACES.map((r) => {
-                const s = races[r.key];
-                return (
-                  <div key={r.key} className="min-w-0">
-                    <dt className="truncate text-xs text-ink-3">{r.label}</dt>
-                    <dd className="mt-0.5 text-lg leading-tight font-semibold text-ink tabular">
-                      {fmtDuration(s)}
-                    </dd>
-                    <dd className="text-xs text-ink-3 tabular">
-                      {s ? fmtPace(r.m / s, units) : DASH}
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-          )}
-        </div>
+        {showCycling ? (
+          <div className="border-t border-line pt-3">
+            <h3 className="mb-2 text-xs font-semibold text-ink">
+              Power predictions (90d CP model)
+            </h3>
+            {!cycling ? (
+              <EmptyState title="No 90-day power curve yet" />
+            ) : (
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                <div className="min-w-0">
+                  <dt className="truncate text-xs text-ink-3">Critical Power</dt>
+                  <dd className="mt-0.5 text-lg leading-tight font-semibold text-ink tabular">
+                    {cycling.cp_w != null ? `${fmtNumber(cycling.cp_w)} W` : DASH}
+                  </dd>
+                  <dd className="text-xs text-ink-3 tabular">
+                    {cycling.cp_wkg != null ? `${fmtNumber(cycling.cp_wkg, 2)} W/kg` : DASH}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="truncate text-xs text-ink-3">W&apos; reserve</dt>
+                  <dd className="mt-0.5 text-lg leading-tight font-semibold text-ink tabular">
+                    {cycling.w_prime_kj != null ? `${fmtNumber(cycling.w_prime_kj, 1)} kJ` : DASH}
+                  </dd>
+                  <dd className="text-xs text-ink-3 tabular">above CP</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="truncate text-xs text-ink-3">Est. 5 min</dt>
+                  <dd className="mt-0.5 text-lg leading-tight font-semibold text-ink tabular">
+                    {cycling.pred_5m_w != null ? `${fmtNumber(cycling.pred_5m_w)} W` : DASH}
+                  </dd>
+                  <dd className="text-xs text-ink-3 tabular">
+                    {cycling.pred_5m_wkg != null
+                      ? `${fmtNumber(cycling.pred_5m_wkg, 2)} W/kg`
+                      : DASH}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="truncate text-xs text-ink-3">Est. 20 min</dt>
+                  <dd className="mt-0.5 text-lg leading-tight font-semibold text-ink tabular">
+                    {cycling.pred_20m_w != null ? `${fmtNumber(cycling.pred_20m_w)} W` : DASH}
+                  </dd>
+                  <dd className="text-xs text-ink-3 tabular">
+                    {cycling.pred_20m_wkg != null
+                      ? `${fmtNumber(cycling.pred_20m_wkg, 2)} W/kg`
+                      : DASH}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </div>
+        ) : (
+          <div className="border-t border-line pt-3">
+            <h3 className="mb-2 text-xs font-semibold text-ink">Race predictions</h3>
+            {!races ? (
+              <EmptyState title="No race predictions yet" />
+            ) : (
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                {RACES.map((r) => {
+                  const s = races[r.key];
+                  return (
+                    <div key={r.key} className="min-w-0">
+                      <dt className="truncate text-xs text-ink-3">{r.label}</dt>
+                      <dd className="mt-0.5 text-lg leading-tight font-semibold text-ink tabular">
+                        {fmtDuration(s)}
+                      </dd>
+                      <dd className="text-xs text-ink-3 tabular">
+                        {s ? fmtPace(r.m / s, units) : DASH}
+                      </dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            )}
+          </div>
+        )}
       </div>
     </Card>
   );

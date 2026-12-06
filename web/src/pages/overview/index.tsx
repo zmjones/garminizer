@@ -147,7 +147,12 @@ export default function OverviewPage() {
               className="lg:col-span-2 xl:col-span-5"
             />
             <FitnessCard f={d.fitness} day={d.day} className="xl:col-span-4" />
-            <PerformanceCard v={d.vo2max} races={d.race_predictions} className="xl:col-span-3" />
+            <PerformanceCard
+              v={d.vo2max}
+              cycling={d.cycling_performance}
+              races={d.race_predictions}
+              className="xl:col-span-3"
+            />
             <WeekCard week={d.week} day={d.day} className="xl:col-span-5" />
             <RecentCard
               items={d.recent_activities}
