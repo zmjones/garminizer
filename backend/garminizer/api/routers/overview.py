@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 from pydantic import AfterValidator, Field
 from sqlalchemy.orm import Session
 
-from garminizer.analytics.cycling import fit_cp_wprime
+from garminizer.analytics.cycling import estimate_cycling_vo2max, fit_cp_wprime
 from garminizer.analytics.stats import streaks
 from garminizer.api.activity_sql import SUMMARY_COLUMNS, moving_time
 from garminizer.api.deps import ClockDep, SessionDep, data_bounds, one, rows
@@ -114,14 +114,31 @@ class OverviewVo2max(Model):
     cycling_delta_30d: float | None = None
 
 
+class OverviewPowerLoadFocus(Model):
+    """Power-based 4-week cycling load & 3-domain intensity distribution (HR-independent)."""
+
+    rides_28d: int
+    work_kj_28d: float
+    tss_7d: float
+    tss_28d_weekly_avg: float
+    load_ratio: float | None
+    moderate_s: float
+    heavy_s: float
+    severe_s: float
+
+
 class OverviewCyclingPerformance(Model):
     cp_w: float | None
     cp_wkg: float | None
     w_prime_kj: float | None
+    pred_1m_w: float | None = None
+    pred_1m_wkg: float | None = None
     pred_5m_w: float | None
     pred_5m_wkg: float | None
     pred_20m_w: float | None
     pred_20m_wkg: float | None
+    vo2max_power: float | None = None
+    vo2max_power_delta_30d: float | None = None
     weight_kg: float | None
 
 
@@ -162,6 +179,7 @@ class OverviewToday(Model):
     steps: OverviewSteps
     intensity_minutes: OverviewIntensityMinutes
     training_status: OverviewTrainingStatus | None
+    power_load_focus: OverviewPowerLoadFocus | None = None
     fitness: OverviewFitness
     vo2max: OverviewVo2max
     cycling_performance: OverviewCyclingPerformance | None = None
@@ -243,29 +261,7 @@ def _vo2max(session: Session, day: date) -> OverviewVo2max:
     )
 
 
-def _cycling_performance(session: Session, day: date) -> OverviewCyclingPerformance | None:
-    """90-day modeled CP, W', and predicted 5-min / 20-min power (W and W/kg) as of ``day``."""
-    mmp_rows = rows(
-        session,
-        """
-        SELECT b.duration_s, MAX(b.value) AS value
-        FROM garmin.activity_best_effort b
-        JOIN garmin.activity a ON a.activity_id = b.activity_id
-        WHERE a.sport_group = 'ride'
-          AND NOT a.exclude_power
-          AND b.metric = 'power'
-          AND b.duration_s BETWEEN 120 AND 1200
-          AND a.start_time_local::date BETWEEN :start AND :day
-        GROUP BY b.duration_s
-        """,
-        start=day - timedelta(days=89),
-        day=day,
-    )
-    if not mmp_rows:
-        return None
-    fit = fit_cp_wprime({int(r["duration_s"]): float(r["value"]) for r in mmp_rows})
-    if fit is None:
-        return None
+def _weight_as_of(session: Session, day: date) -> float | None:
     w_row = one(
         session,
         """
@@ -280,22 +276,132 @@ def _cycling_performance(session: Session, day: date) -> OverviewCyclingPerforma
         """,
         day=day,
     )
-    wt = float(w_row["weight_kg"]) if w_row and w_row.get("weight_kg") is not None else None
+    return float(w_row["weight_kg"]) if w_row and w_row.get("weight_kg") is not None else None
+
+
+def _mmp_window(session: Session, day: date, window_days: int = 90) -> dict[int, float]:
+    mmp_rows = rows(
+        session,
+        """
+        SELECT b.duration_s, MAX(b.value) AS value
+        FROM garmin.activity_best_effort b
+        JOIN garmin.activity a ON a.activity_id = b.activity_id
+        WHERE a.sport_group = 'ride'
+          AND NOT a.exclude_power
+          AND b.metric = 'power'
+          AND b.duration_s IN (
+            1, 5, 15, 30, 60, 120, 180, 300, 360, 480, 600, 900, 1200, 1800, 2700, 3600
+          )
+          AND a.start_time_local::date BETWEEN :start AND :day
+        GROUP BY b.duration_s
+        """,
+        start=day - timedelta(days=window_days - 1),
+        day=day,
+    )
+    return {int(r["duration_s"]): float(r["value"]) for r in mmp_rows if r["value"] is not None}
+
+
+def _cycling_performance(session: Session, day: date) -> OverviewCyclingPerformance | None:
+    """90-day Morton 3P CP, W', predicted 1m/5m/20m power, and power-based VO2max as of ``day``."""
+    mmp = _mmp_window(session, day, 90)
+    if not mmp:
+        return None
+    fit = fit_cp_wprime(mmp)
+    if fit is None:
+        return None
+    wt = _weight_as_of(session, day)
+    vo2_now = estimate_cycling_vo2max(mmp, wt, fit)
+    mmp_prev = _mmp_window(session, day - timedelta(days=30), 90)
+    fit_prev = fit_cp_wprime(mmp_prev) if mmp_prev else None
+    wt_prev = _weight_as_of(session, day - timedelta(days=30))
+    vo2_prev = estimate_cycling_vo2max(mmp_prev, wt_prev, fit_prev) if mmp_prev else None
 
     def _wkg(w: float) -> float | None:
         return round(w / wt, 2) if wt and wt > 0 else None
 
+    p1 = round(fit.predict_power(60), 1)
     p5 = round(fit.predict_power(300), 1)
     p20 = round(fit.predict_power(1200), 1)
     return OverviewCyclingPerformance(
         cp_w=fit.cp_w,
         cp_wkg=_wkg(fit.cp_w),
         w_prime_kj=round(fit.w_prime_j / 1000.0, 1),
+        pred_1m_w=p1,
+        pred_1m_wkg=_wkg(p1),
         pred_5m_w=p5,
         pred_5m_wkg=_wkg(p5),
         pred_20m_w=p20,
         pred_20m_wkg=_wkg(p20),
+        vo2max_power=vo2_now,
+        vo2max_power_delta_30d=(
+            round(vo2_now - vo2_prev, 1) if vo2_now is not None and vo2_prev is not None else None
+        ),
         weight_kg=round(wt, 1) if wt is not None else None,
+    )
+
+
+def _power_load_focus(session: Session, day: date) -> OverviewPowerLoadFocus | None:
+    """28-day cycling power load and 3-domain intensity distribution (Moderate/Heavy/Severe)."""
+    d28 = day - timedelta(days=27)
+    d7 = day - timedelta(days=6)
+    agg = one(
+        session,
+        """
+        SELECT COUNT(*)::int AS rides_28d,
+               COALESCE(
+                 SUM(avg_power_w * COALESCE(moving_s, duration_s)) / 1000.0, 0
+               )::float8 AS work_kj_28d,
+               COALESCE(SUM(COALESCE(training_stress_score, 0)), 0)::float8 AS tss_28d,
+               COALESCE(
+                 SUM(CASE WHEN start_time_local::date >= :d7
+                          THEN COALESCE(training_stress_score, 0) ELSE 0 END), 0
+               )::float8 AS tss_7d
+        FROM garmin.activity
+        WHERE sport_group = 'ride'
+          AND NOT exclude_power
+          AND avg_power_w IS NOT NULL AND avg_power_w > 0
+          AND start_time_local::date BETWEEN :d28 AND :day
+        """,
+        d28=d28,
+        d7=d7,
+        day=day,
+    )
+    if not agg or int(agg["rides_28d"] or 0) == 0:
+        return None
+    z = one(
+        session,
+        """
+        SELECT COALESCE(
+                 SUM(CASE WHEN z.zone IN (1, 2) THEN z.seconds ELSE 0 END), 0
+               )::float8 AS moderate_s,
+               COALESCE(
+                 SUM(CASE WHEN z.zone IN (3, 4) THEN z.seconds ELSE 0 END), 0
+               )::float8 AS heavy_s,
+               COALESCE(
+                 SUM(CASE WHEN z.zone >= 5 THEN z.seconds ELSE 0 END), 0
+               )::float8 AS severe_s
+        FROM garmin.activity_zone z
+        JOIN garmin.activity a ON a.activity_id = z.activity_id
+        WHERE a.sport_group = 'ride'
+          AND NOT a.exclude_power
+          AND z.kind = 'power'
+          AND a.start_time_local::date BETWEEN :d28 AND :day
+        """,
+        d28=d28,
+        day=day,
+    )
+    tss_7d = float(agg["tss_7d"] or 0.0)
+    tss_28d_wk = float(agg["tss_28d"] or 0.0) / 4.0
+    ratio = round(tss_7d / tss_28d_wk, 2) if tss_28d_wk > 10.0 else None
+    return OverviewPowerLoadFocus(
+        rides_28d=int(agg["rides_28d"]),
+        work_kj_28d=round(float(agg["work_kj_28d"] or 0.0), 0),
+        tss_7d=round(tss_7d, 0),
+        tss_28d_weekly_avg=round(tss_28d_wk, 0),
+        load_ratio=ratio,
+        moderate_s=round(float(z["moderate_s"] or 0.0), 0) if z else 0.0,
+        heavy_s=round(float(z["heavy_s"] or 0.0), 0) if z else 0.0,
+        severe_s=round(float(z["severe_s"] or 0.0), 0) if z else 0.0,
     )
 
 
@@ -369,6 +475,7 @@ def overview(
     )
     vo2max = _vo2max(session, day)
     cycling_perf = _cycling_performance(session, day)
+    power_focus = _power_load_focus(session, day)
     race = one(
         session,
         "SELECT time_5k_s, time_10k_s, time_half_s, time_marathon_s FROM garmin.race_prediction "
@@ -425,6 +532,7 @@ def overview(
             goal=int(d.get("intensity_goal_min") or INTENSITY_GOAL_MIN),
         ),
         training_status=OverviewTrainingStatus(**status) if status else None,
+        power_load_focus=power_focus,
         fitness=OverviewFitness(**fitness)
         if fitness
         else OverviewFitness(ctl=None, atl=None, tsb=None, ctl_delta_28d=None),

@@ -33,9 +33,11 @@ const TARGETS: { key: TargetKey; label: string; durationS: number | null }[] = [
 ];
 
 function predictW(p: Point, durationS: number | null): number | null {
-  if (p.cp_w === null) return null;
   if (durationS === null) return p.cp_w;
-  if (p.w_prime_kj === null) return null;
+  if (durationS === 60 && p.pred_60s_w != null) return p.pred_60s_w;
+  if (durationS === 300 && p.pred_300s_w != null) return p.pred_300s_w;
+  if (durationS === 1200 && p.pred_1200s_w != null) return p.pred_1200s_w;
+  if (p.cp_w === null || p.w_prime_kj === null) return null;
   return Math.round((p.cp_w + (p.w_prime_kj * 1000) / durationS) * 10) / 10;
 }
 
@@ -210,7 +212,7 @@ export function CyclingPredictionsCard({
     <Card
       className="lg:col-span-2"
       title="Power predictions"
-      subtitle="Modeled maximal cycling power from your 90-day Critical Power & W' curve"
+      subtitle="Modeled maximal cycling power from your 90-day Morton 3-parameter CP / W' / Pmax curve"
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {onSportSwitch && (

@@ -7,6 +7,7 @@ import pytest
 
 from garminizer.analytics.cycling import (
     durability_splits,
+    estimate_cycling_vo2max,
     fit_cp_wprime,
     ride_power_peaks,
     ride_vam_peaks,
@@ -16,28 +17,47 @@ from garminizer.analytics.cycling import (
 
 
 def test_fit_cp_wprime_recovers_exact_synthetic_model() -> None:
-    cp_true, w_true = 300.0, 20_000.0
-    mmp = {t: cp_true + w_true / t for t in (120, 180, 300, 600, 900, 1200)}
-    model = fit_cp_wprime(mmp)
-    assert model is not None
-    assert model.cp_w == pytest.approx(cp_true, abs=0.2)
-    assert model.w_prime_j == pytest.approx(w_true, abs=10.0)
-    assert model.r2 == pytest.approx(1.0, abs=1e-4)
-    assert model.predict_power(300) == pytest.approx(cp_true + w_true / 300, abs=0.5)
-
-
-def test_fit_cp_wprime_ignores_submaximal_middle_valley() -> None:
-    cp_true, w_true = 280.0, 18_000.0
+    cp_true, w_true, p_max = 300.0, 20_000.0, 1200.0
+    tau = w_true / (p_max - cp_true)
     mmp = {
-        180: cp_true + w_true / 180,
-        300: cp_true + w_true / 300,
-        600: 250.0,  # sub-maximal valley should be dropped by upper hull
-        1200: cp_true + w_true / 1200,
+        t: cp_true + w_true / (t + tau)
+        for t in (1, 5, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600)
     }
     model = fit_cp_wprime(mmp)
     assert model is not None
-    assert model.cp_w == pytest.approx(cp_true, abs=1.0)
-    assert model.w_prime_j == pytest.approx(w_true, abs=200.0)
+    assert model.cp_w == pytest.approx(cp_true, abs=4.0)
+    assert model.w_prime_j == pytest.approx(w_true, abs=800.0)
+    assert model.r2 >= 0.99
+    assert model.predict_power(60) == pytest.approx(mmp[60], abs=15.0)
+    assert model.predict_power(300) == pytest.approx(mmp[300], abs=5.0)
+    assert model.predict_power(1200) == pytest.approx(mmp[1200], abs=5.0)
+
+
+def test_fit_cp_wprime_ignores_submaximal_long_durations() -> None:
+    cp_true, w_true, p_max = 280.0, 18_000.0, 1150.0
+    tau = w_true / (p_max - cp_true)
+    mmp = {
+        1: p_max,
+        60: cp_true + w_true / (60 + tau),
+        180: cp_true + w_true / (180 + tau),
+        300: cp_true + w_true / (300 + tau),
+        480: cp_true + w_true / (480 + tau),
+        600: 250.0,  # sub-maximal valley
+        1200: 245.0,  # untested 20-min effort should not collapse CP
+    }
+    model = fit_cp_wprime(mmp)
+    assert model is not None
+    assert model.cp_w >= 265.0
+    assert model.w_prime_j <= 26_000.0
+    assert model.predict_power(60) < 600.0
+
+
+def test_estimate_cycling_vo2max() -> None:
+    mmp = {300: 345.0, 360: 340.0}
+    vo2 = estimate_cycling_vo2max(mmp, weight_kg=75.0)
+    assert vo2 is not None
+    assert vo2 == pytest.approx(10.8 * (340.0 / 75.0) + 7.0, abs=0.2)
+    assert estimate_cycling_vo2max(mmp, weight_kg=None) is None
 
 
 def test_fit_cp_wprime_returns_none_with_insufficient_span() -> None:

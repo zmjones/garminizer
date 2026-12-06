@@ -3261,6 +3261,10 @@ export interface components {
             cp_w: number | null;
             /** Cp Wkg */
             cp_wkg: number | null;
+            /** Pred 1M W */
+            pred_1m_w?: number | null;
+            /** Pred 1M Wkg */
+            pred_1m_wkg?: number | null;
             /** Pred 5M W */
             pred_5m_w: number | null;
             /** Pred 5M Wkg */
@@ -3269,6 +3273,10 @@ export interface components {
             pred_20m_w: number | null;
             /** Pred 20M Wkg */
             pred_20m_wkg: number | null;
+            /** Vo2Max Power */
+            vo2max_power?: number | null;
+            /** Vo2Max Power Delta 30D */
+            vo2max_power_delta_30d?: number | null;
             /** W Prime Kj */
             w_prime_kj: number | null;
             /** Weight Kg */
@@ -3307,6 +3315,28 @@ export interface components {
             goal: number;
             /** Week Total */
             week_total: number;
+        };
+        /**
+         * OverviewPowerLoadFocus
+         * @description Power-based 4-week cycling load & 3-domain intensity distribution (HR-independent).
+         */
+        OverviewPowerLoadFocus: {
+            /** Heavy S */
+            heavy_s: number;
+            /** Load Ratio */
+            load_ratio: number | null;
+            /** Moderate S */
+            moderate_s: number;
+            /** Rides 28D */
+            rides_28d: number;
+            /** Severe S */
+            severe_s: number;
+            /** Tss 7D */
+            tss_7d: number;
+            /** Tss 28D Weekly Avg */
+            tss_28d_weekly_avg: number;
+            /** Work Kj 28D */
+            work_kj_28d: number;
         };
         /** OverviewRacePredictions */
         OverviewRacePredictions: {
@@ -3413,6 +3443,7 @@ export interface components {
             fitness: components["schemas"]["OverviewFitness"];
             hrv: components["schemas"]["OverviewHrv"] | null;
             intensity_minutes: components["schemas"]["OverviewIntensityMinutes"];
+            power_load_focus?: components["schemas"]["OverviewPowerLoadFocus"] | null;
             race_predictions: components["schemas"]["OverviewRacePredictions"] | null;
             readiness: components["schemas"]["OverviewReadiness"] | null;
             /** Recent Activities */
@@ -3654,8 +3685,16 @@ export interface components {
             p3600_w: number | null;
             /** P3600 Wkg */
             p3600_wkg: number | null;
+            /** Pred 60S W */
+            pred_60s_w?: number | null;
+            /** Pred 300S W */
+            pred_300s_w?: number | null;
+            /** Pred 1200S W */
+            pred_1200s_w?: number | null;
             /** Rides */
             rides: number;
+            /** Vo2Max Power */
+            vo2max_power?: number | null;
             /** W Prime Kj */
             w_prime_kj: number | null;
             /** Weight Kg */

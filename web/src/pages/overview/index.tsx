@@ -143,6 +143,7 @@ export default function OverviewPage() {
             </div>
             <TrainingStatusCard
               t={d.training_status}
+              powerFocus={d.power_load_focus}
               day={d.day}
               className="lg:col-span-2 xl:col-span-5"
             />

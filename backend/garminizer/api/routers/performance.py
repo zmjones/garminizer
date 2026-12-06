@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 
-from garminizer.analytics.cycling import fit_cp_wprime
+from garminizer.analytics.cycling import estimate_cycling_vo2max, fit_cp_wprime
 from garminizer.api.deps import RangeDep, SessionDep, SportDep, one, rows
 from garminizer.api.schemas import Model, TimePoint
 
@@ -99,6 +99,10 @@ class PowerProgressionPoint(Model):
     p300_wkg: float | None
     p1200_wkg: float | None
     p3600_wkg: float | None
+    pred_60s_w: float | None = None
+    pred_300s_w: float | None = None
+    pred_1200s_w: float | None = None
+    vo2max_power: float | None = None
 
 
 class PowerProgression(Model):
@@ -326,7 +330,9 @@ def power_progression(
         WHERE a.sport_group = :sport
           AND NOT a.exclude_power
           AND b.metric = 'power'
-          AND b.duration_s IN (5, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600)
+          AND b.duration_s IN (
+            1, 5, 15, 30, 60, 120, 180, 300, 360, 480, 600, 900, 1200, 1800, 2700, 3600
+          )
           AND a.start_time_local::date BETWEEN :lookback AND :end
         ORDER BY day
         """,
@@ -436,6 +442,10 @@ def power_progression(
                 p300_wkg=_wkg(p300, wt),
                 p1200_wkg=_wkg(p1200, wt),
                 p3600_wkg=_wkg(p3600, wt),
+                pred_60s_w=round(cp_fit.predict_power(60), 1) if cp_fit else None,
+                pred_300s_w=round(cp_fit.predict_power(300), 1) if cp_fit else None,
+                pred_1200s_w=round(cp_fit.predict_power(1200), 1) if cp_fit else None,
+                vo2max_power=estimate_cycling_vo2max(best, wt, cp_fit),
             )
         )
     return PowerProgression(

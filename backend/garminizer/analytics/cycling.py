@@ -19,15 +19,21 @@ DURABILITY_KJ_THRESHOLDS: tuple[int, ...] = (0, 1000, 2000, 3000)
 
 @dataclass(frozen=True)
 class CPModel:
-    """Two-parameter Critical Power model: Work(t) = cp_w * t + w_prime_j."""
+    """Morton 3-parameter Critical Power model: P(t) = cp_w + w_prime_j / (t + tau_s).
+
+    ``tau_s = w_prime_j / (p_max_w - cp_w)`` caps short-duration predictions at neuromuscular
+    ``p_max_w`` so 1-min estimates stay physiologically realistic instead of diverging as 1/t.
+    """
 
     cp_w: float
     w_prime_j: float
     r2: float
     durations_used: tuple[int, ...]
+    p_max_w: float | None = None
+    tau_s: float = 0.0
 
     def predict_power(self, duration_s: float) -> float:
-        return self.cp_w + self.w_prime_j / max(duration_s, 1.0)
+        return self.cp_w + self.w_prime_j / max(duration_s + self.tau_s, 1.0)
 
 
 @dataclass(frozen=True)
@@ -53,65 +59,149 @@ class DurabilitySplit:
     best_1200s_w: float | None
 
 
+def _estimate_p_max(mmp: Mapping[int, float]) -> float:
+    """Estimate instantaneous neuromuscular ceiling Pmax (W) from short-duration MMP."""
+    candidates: list[float] = []
+    for dur, mult in ((1, 1.02), (2, 1.04), (3, 1.06), (5, 1.10), (10, 1.18), (15, 1.25)):
+        v = mmp.get(dur)
+        if v is not None and math.isfinite(v) and v > 0:
+            candidates.append(float(v) * mult)
+    if candidates:
+        return max(600.0, min(2200.0, max(candidates)))
+    return 1150.0
+
+
+def _cp_loss_grid(
+    cp_grid: FloatArray,
+    w_grid: FloatArray,
+    ts: FloatArray,
+    ps: FloatArray,
+    weights: FloatArray,
+    p_max: float,
+) -> FloatArray:
+    """Asymmetric upper-envelope loss over a (CP, W') grid with a gentle W' prior."""
+    cp_3 = cp_grid[:, None, None]
+    w_3 = w_grid[None, :, None]
+    tau_3 = w_3 / np.maximum(p_max - cp_3, 50.0)
+    pred = cp_3 + w_3 / (ts[None, None, :] + tau_3)
+    rel = (pred - ps[None, None, :]) / np.maximum(ps[None, None, :], 50.0)
+    pen = np.where(rel < 0.0, 40.0 * rel * rel, 0.4 * rel * rel)
+    w_prior = 0.04 * ((w_3[:, :, 0] - 18_000.0) / 10_000.0) ** 2
+    return np.sum(pen * weights[None, None, :], axis=2) + w_prior
+
+
 def fit_cp_wprime(
     mmp: Mapping[int, float],
     *,
     min_s: int = CP_MIN_DURATION_S,
-    max_s: int = CP_MAX_DURATION_S,
+    max_s: int = 3600,
 ) -> CPModel | None:
-    """Fit 2-parameter CP and W' from a mean-maximal power map ``{duration_s: watts}``.
+    """Fit Morton 3-parameter Critical Power ``P(t) = CP + W' / (t + tau)`` on the upper envelope.
 
-    Uses the upper work envelope in ``[min_s, max_s]`` (2-20 min severe domain) so a single
-    sub-maximal intermediate duration does not bias the fit downward. Requires at least 3
-    valid durations spanning a >= 3x time ratio and positive CP / non-negative W'.
+    Unlike naive 2-parameter linear regression on [2m, 20m] (which underestimates CP and inflates
+    W' whenever 15-20 min has not been tested maximally, and diverges as 1/t at 1 min), this
+    solver:
+    - anchors ``P_max`` from short sprint efforts (1-15 s) so ``tau = W' / (P_max - CP)`` bends
+      the 1-min curve realistically;
+    - fits ``(CP, W')`` across ``[60s..3600s]`` with an asymmetric upper-envelope loss (heavily
+      penalizing predictions below observed maximal efforts while allowing untested sub-maximal
+      durations like an unpaced 20-min ride to sit below the curve);
+    - constrains ``W'`` to physiological bounds (6-28 kJ) and ensures ``CP`` is not dragged below
+      observed 45-60 min endurance power.
     """
-    pts = sorted(
+    all_pts = sorted(
         (int(t), float(p))
         for t, p in mmp.items()
-        if min_s <= int(t) <= max_s and math.isfinite(p) and p > 0
+        if 60 <= int(t) <= max_s and math.isfinite(p) and p > 0
     )
-    if len(pts) < 3 or pts[-1][0] < pts[0][0] * 3:
+    core_pts = [(t, p) for t, p in all_pts if min_s <= t <= CP_MAX_DURATION_S]
+    if len(core_pts) < 3 or core_pts[-1][0] < core_pts[0][0] * 3:
         return None
 
-    # Upper work envelope: work W(t) = P(t) * t must be strictly non-decreasing;
-    # keep points on the upper convex hull of (t, W(t)) so sub-maximal valleys are excluded.
-    work_pts = [(float(t), float(t) * p) for t, p in pts]
-    hull: list[tuple[float, float]] = []
-    for pt in work_pts:
-        while len(hull) >= 2:
-            x1, y1 = hull[-2]
-            x2, y2 = hull[-1]
-            x3, y3 = pt
-            # Keep upper hull (including collinear maximal points): drop middle valley if
-            # slope (1->2) < slope (2->3).
-            if (y2 - y1) * (x3 - x2) < (y3 - y2) * (x2 - x1) - 1e-6:
-                hull.pop()
-            else:
-                break
-        hull.append(pt)
+    # Enforce monotonic non-increasing observed MMP envelope before fitting.
+    mono_p: list[float] = []
+    running = 0.0
+    for _, p in reversed(all_pts):
+        running = max(running, p)
+        mono_p.append(running)
+    mono_p.reverse()
+    ts = np.array([float(t) for t, _ in all_pts], dtype=np.float64)
+    ps = np.array(mono_p, dtype=np.float64)
 
-    fit_pts = hull if len(hull) >= 3 and hull[-1][0] >= hull[0][0] * 3 else work_pts
-    ts = np.array([x for x, _ in fit_pts], dtype=np.float64)
-    ws = np.array([y for _, y in fit_pts], dtype=np.float64)
-    t_mean = float(np.mean(ts))
-    w_mean = float(np.mean(ws))
-    denom = float(np.sum((ts - t_mean) ** 2))
-    if denom <= 0:
+    p_max = max(_estimate_p_max(mmp), float(ps[0]) + 150.0)
+    # Aerobic floor: CP should not fall meaningfully below observed 45-60 min power.
+    long_p = [p for t, p in zip(ts.tolist(), ps.tolist(), strict=True) if t >= 2700.0]
+    cp_floor = max(40.0, (max(long_p) * 0.98) if long_p else float(ps[-1]) * 0.72)
+    # Upper bound on CP: cannot exceed the best 3-5 min power.
+    mid_p = [p for t, p in zip(ts.tolist(), ps.tolist(), strict=True) if 180.0 <= t <= 480.0]
+    cp_ceil = max(cp_floor + 5.0, (max(mid_p) * 0.96) if mid_p else float(ps[0]) * 0.9)
+
+    w_lo, w_hi = 6_000.0, 28_000.0
+    # Weight severe/aerobic anchor durations (3-8 min and 15-60 min) slightly higher.
+    weights = np.where((ts >= 180.0) & (ts <= 600.0), 1.5, 1.0)
+    weights = np.where(ts >= 1200.0, 1.25, weights)
+
+    # Coarse-to-fine 2D grid search (fast, deterministic, zero external deps).
+    cp_lo_cur, cp_hi_cur = cp_floor, cp_ceil
+    w_lo_cur, w_hi_cur = w_lo, w_hi
+    best_cp, best_w = (cp_lo_cur + cp_hi_cur) / 2.0, 18_000.0
+    for steps in (45, 31, 25):
+        cp_g = np.linspace(cp_lo_cur, cp_hi_cur, steps)
+        w_g = np.linspace(w_lo_cur, w_hi_cur, steps)
+        idx = int(np.argmin(_cp_loss_grid(cp_g, w_g, ts, ps, weights, p_max)))
+        i_cp, i_w = divmod(idx, steps)
+        best_cp, best_w = float(cp_g[i_cp]), float(w_g[i_w])
+        cp_span = (cp_hi_cur - cp_lo_cur) / max(steps - 1, 1) * 2.5
+        w_span = (w_hi_cur - w_lo_cur) / max(steps - 1, 1) * 2.5
+        cp_lo_cur, cp_hi_cur = max(cp_floor, best_cp - cp_span), min(cp_ceil, best_cp + cp_span)
+        w_lo_cur, w_hi_cur = max(w_lo, best_w - w_span), min(w_hi, best_w + w_span)
+
+    if best_cp <= 30.0 or best_w < 0.0:
         return None
-    cp = float(np.sum((ts - t_mean) * (ws - w_mean)) / denom)
-    w_prime = w_mean - cp * t_mean
-    if cp <= 30.0 or w_prime < 0.0 or w_prime > 80_000.0:
-        return None
-    pred = cp * ts + w_prime
-    ss_res = float(np.sum((ws - pred) ** 2))
-    ss_tot = float(np.sum((ws - w_mean) ** 2))
+    tau = best_w / max(p_max - best_cp, 50.0)
+    pred = best_cp + best_w / (ts + tau)
+    ss_res = float(np.sum((ps - pred) ** 2))
+    ss_tot = float(np.sum((ps - float(np.mean(ps))) ** 2))
     r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 1.0
     return CPModel(
-        cp_w=round(cp, 1),
-        w_prime_j=round(w_prime, 0),
+        cp_w=round(best_cp, 1),
+        w_prime_j=round(best_w, 0),
         r2=round(max(0.0, min(1.0, r2)), 4),
         durations_used=tuple(int(x) for x in ts),
+        p_max_w=round(p_max, 0),
+        tau_s=round(tau, 2),
     )
+
+
+def estimate_cycling_vo2max(
+    mmp: Mapping[int, float],
+    weight_kg: float | None,
+    cp_model: CPModel | None = None,
+) -> float | None:
+    """Power-based cycling VO2max (ml/kg/min) via ACSM / Hawley-Noakes MAP equation.
+
+    Uses ``VO2max = 10.8 * (MAP_w / weight_kg) + 7.0`` where ``MAP_w`` is the 6-minute maximal
+    aerobic power (max of observed 360 s MMP and Morton 3P predicted 360 s power, falling back
+    to 96% of 5-min MMP). Independent of HR straps and validated for trained cyclists.
+    """
+    if weight_kg is None or not math.isfinite(weight_kg) or weight_kg <= 25.0:
+        return None
+    candidates: list[float] = []
+    if cp_model is not None:
+        candidates.append(cp_model.predict_power(360.0))
+    p360 = mmp.get(360)
+    if p360 is not None and math.isfinite(p360) and p360 > 0:
+        candidates.append(float(p360))
+    p300 = mmp.get(300)
+    if not candidates and p300 is not None and math.isfinite(p300) and p300 > 0:
+        candidates.append(float(p300) * 0.96)
+    if not candidates:
+        return None
+    map_w = max(candidates)
+    vo2 = 10.8 * (map_w / weight_kg) + 7.0
+    if not math.isfinite(vo2) or vo2 < 20.0 or vo2 > 95.0:
+        return None
+    return round(vo2, 1)
 
 
 def xpower(power_1hz: ArrayLike, tau_s: float = 25.0) -> float | None:
