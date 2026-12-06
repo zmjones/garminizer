@@ -226,10 +226,12 @@ export function RaceCard({
   data,
   latest,
   bests,
+  onSportSwitch,
 }: {
   data: Series["race_predictions"];
   latest: Series["latest"];
   bests: Map<number, number>;
+  onSportSwitch?: (sport: "ride" | "run") => void;
 }) {
   const mode = useMode();
   const units = useUnits();
@@ -284,13 +286,27 @@ export function RaceCard({
       title="Race predictions"
       subtitle="Garmin's predicted finish times from your VO2max and training history; faster is up"
       actions={
-        <Segmented
-          size="sm"
-          label="Race distance"
-          value={key}
-          onChange={setKey}
-          options={RACES.map((r) => ({ value: r.key, label: r.label }))}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {onSportSwitch && (
+            <Segmented
+              size="sm"
+              label="Prediction sport"
+              value="run"
+              onChange={(v) => onSportSwitch(v as "ride" | "run")}
+              options={[
+                { value: "ride", label: "Cycling" },
+                { value: "run", label: "Running" },
+              ]}
+            />
+          )}
+          <Segmented
+            size="sm"
+            label="Race distance"
+            value={key}
+            onChange={setKey}
+            options={RACES.map((r) => ({ value: r.key, label: r.label }))}
+          />
+        </div>
       }
     >
       <div className="grid gap-5 lg:grid-cols-5">

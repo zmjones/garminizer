@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from garminizer import models as m
@@ -48,6 +49,7 @@ class StravaConfigIn(Model):
 class StravaSyncIn(Model):
     max_pages: int = 10
     sync_titles: bool = False
+    sync_gear: bool = True
 
 
 class StravaSyncResult(Model):
@@ -55,6 +57,8 @@ class StravaSyncResult(Model):
     matched: int
     already_matched: int
     total_matched: int
+    gear_synced: int = 0
+    gear_links: int = 0
 
 
 def _load(session: Session) -> dict[str, Any]:
@@ -265,6 +269,85 @@ def _match_candidate(
     return (best_aid, sid, s_name, existing_sid) if best_aid is not None else None
 
 
+def _gear_type_from_strava(gear_id: str) -> str:
+    if gear_id.startswith("b"):
+        return "bike"
+    if gear_id.startswith("g"):
+        return "shoes"
+    return "other"
+
+
+def _sync_strava_gear(
+    session: Session, token: str, pairs: list[tuple[int, str]]
+) -> tuple[int, int]:
+    """Fetch unique Strava gear details and upsert into garmin.gear + garmin.activity_gear."""
+    if not pairs:
+        return 0, 0
+    unique_ids = sorted({gid for _, gid in pairs})
+    gear_synced = 0
+    for gid in unique_ids:
+        uuid = f"strava:{gid}"
+        gtype = _gear_type_from_strava(gid)
+        display_name: str | None = gid
+        make: str | None = None
+        model: str | None = None
+        status = "active"
+        total_distance_m: float | None = None
+        try:
+            detail = _get_json(f"{STRAVA_API_BASE}/gear/{gid}", token)
+            if isinstance(detail, dict):
+                display_name = (
+                    str(detail.get("name") or detail.get("nickname") or gid).strip() or gid
+                )
+                make = str(detail.get("brand_name") or "").strip() or None
+                model = str(detail.get("model_name") or "").strip() or None
+                status = "retired" if detail.get("retired") else "active"
+                if detail.get("distance") is not None:
+                    total_distance_m = float(detail["distance"])
+        except HTTPException:
+            pass
+        stmt = (
+            pg_insert(m.Gear)
+            .values(
+                uuid=uuid,
+                gear_type=gtype,
+                display_name=display_name,
+                make=make,
+                model=model,
+                status=status,
+                total_distance_m=total_distance_m,
+            )
+            .on_conflict_do_update(
+                index_elements=[m.Gear.uuid],
+                set_={
+                    "gear_type": gtype,
+                    "display_name": display_name,
+                    "make": make,
+                    "model": model,
+                    "status": status,
+                    "total_distance_m": total_distance_m,
+                },
+            )
+        )
+        session.execute(stmt)
+        gear_synced += 1
+
+    unique_links = sorted({(aid, f"strava:{gid}") for aid, gid in pairs})
+    if unique_links:
+        link_stmt = (
+            pg_insert(m.ActivityGear)
+            .values([{"activity_id": aid, "gear_uuid": guuid} for aid, guuid in unique_links])
+            .on_conflict_do_nothing()
+        )
+        session.execute(link_stmt)
+
+    for gid in unique_ids:
+        uuid = f"strava:{gid}"
+        cnt = int(session.scalar(select(func.count()).where(m.ActivityGear.gear_uuid == uuid)) or 0)
+        session.execute(update(m.Gear).where(m.Gear.uuid == uuid).values(total_activities=cnt))
+    return gear_synced, len(unique_links)
+
+
 @router.post("/sync", response_model=StravaSyncResult)
 def strava_sync(body: StravaSyncIn, session: SessionDep) -> StravaSyncResult:
     """Match Strava activities to Garmin activities by UTC start time and distance."""
@@ -288,6 +371,7 @@ def strava_sync(body: StravaSyncIn, session: SessionDep) -> StravaSyncResult:
     fetched = 0
     matched = 0
     already = 0
+    gear_pairs: list[tuple[int, str]] = []
     for page in range(1, max_pages + 1):
         url = f"{STRAVA_API_BASE}/athlete/activities?per_page=200&page={page}"
         items = _get_json(url, token)
@@ -301,6 +385,9 @@ def strava_sync(body: StravaSyncIn, session: SessionDep) -> StravaSyncResult:
             if hit is None:
                 continue
             best_aid, sid, s_name, existing_sid = hit
+            gid = item.get("gear_id")
+            if body.sync_gear and isinstance(gid, str) and gid.strip():
+                gear_pairs.append((best_aid, gid.strip()))
             if existing_sid == sid and not body.sync_titles:
                 already += 1
                 continue
@@ -314,12 +401,20 @@ def strava_sync(body: StravaSyncIn, session: SessionDep) -> StravaSyncResult:
         if len(items) < 200:
             break
 
+    gear_synced, gear_links = (
+        _sync_strava_gear(session, token, gear_pairs) if body.sync_gear else (0, 0)
+    )
     session.commit()
     total_matched = int(
         session.scalar(select(func.count()).where(m.Activity.strava_id.is_not(None))) or 0
     )
     return StravaSyncResult(
-        fetched=fetched, matched=matched, already_matched=already, total_matched=total_matched
+        fetched=fetched,
+        matched=matched,
+        already_matched=already,
+        total_matched=total_matched,
+        gear_synced=gear_synced,
+        gear_links=gear_links,
     )
 
 

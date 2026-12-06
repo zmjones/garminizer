@@ -70,7 +70,8 @@ def tracks(
     data = rows(
         session,
         f"""
-        SELECT a.activity_id, a.sport_group, a.name, a.start_time_local::date AS day,
+        SELECT a.activity_id, a.sport_group, COALESCE(a.strava_name, a.name) AS name,
+               a.start_time_local::date AS day,
                a.distance_m, t.points
         FROM garmin.activity a JOIN garmin.activity_track t USING (activity_id)
         WHERE {where} ORDER BY a.start_time_utc

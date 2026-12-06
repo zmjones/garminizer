@@ -195,7 +195,7 @@ def list_activities(
 ) -> ActivityList:
     where, params = flt.sql()
     if q:
-        where += " AND a.name ILIKE :q"
+        where += " AND COALESCE(a.strava_name, a.name) ILIKE :q"
         params["q"] = f"%{q}%"
     total = one(session, f"SELECT count(*) AS n FROM garmin.activity a WHERE {where}", **params)  # noqa: S608
     items = rows(

@@ -5,17 +5,11 @@ import { Delta, PageHeader, QueryState, Skeleton, Sparkline, StatTile } from "@/
 import { fmtDate, fmtDelta, fmtNumber } from "@/lib/format";
 import { useMode } from "@/lib/preferences";
 import { sportColor, sportLabel } from "@/lib/sports";
-import {
-  EfficiencyCard,
-  EnduranceCard,
-  FitnessAgeCard,
-  HillCard,
-  RaceCard,
-  Vo2Card,
-} from "./Charts";
+import { EfficiencyCard, EnduranceCard, RaceCard, Vo2Card } from "./Charts";
+import { CyclingPredictionsCard } from "./CyclingPredictionsCard";
 import { DurabilityCard } from "./DurabilityCard";
 import { PowerProgressionCard } from "./PowerProgressionCard";
-import { ageOn, firstLast, sentenceCase } from "./util";
+import { firstLast, sentenceCase } from "./util";
 
 type Series = Schemas["PerformanceSeries"];
 
@@ -38,25 +32,19 @@ function change<T>(
   };
 }
 
-function Tiles({ s, age, sport }: { s: Series; age: number | null; sport: string | null }) {
+function Tiles({ s, sport }: { s: Series; sport: string | null }) {
   const mode = useMode();
   const l = s.latest;
   const run = change(s.vo2max, (d) => d.running, 1, "up-good");
   const ride = change(s.vo2max, (d) => d.cycling, 1, "up-good");
-  const fit = change(s.fitness_age, (d) => d.value, 1, "down-good");
   const end = change(s.endurance, (d) => d.score, 0, "up-good");
-  const hill = change(s.hill, (d) => d.score, 0, "up-good");
-  const hillLast = [...s.hill].reverse().find((d) => d.endurance !== null || d.strength !== null);
-  const younger = age !== null && l.fitness_age !== null ? age - l.fitness_age : null;
   const values = <T,>(rows: T[], get: (r: T) => number | null) =>
     rows.map(get).filter((v): v is number => v !== null);
   const showRun = sport === null || sport === "run";
   const showRide = sport === null || sport === "ride";
   return (
     <div
-      className={`grid grid-cols-2 gap-3 md:grid-cols-3 ${
-        showRun && showRide ? "xl:grid-cols-5" : "xl:grid-cols-4"
-      }`}
+      className={`grid grid-cols-2 gap-3 ${showRun && showRide ? "md:grid-cols-3" : "md:grid-cols-2"}`}
     >
       {showRide && (
         <StatTile
@@ -83,34 +71,10 @@ function Tiles({ s, age, sport }: { s: Series; age: number | null; sport: string
         />
       )}
       <StatTile
-        label="Fitness age"
-        value={fmtNumber(l.fitness_age, 1)}
-        unit="yrs"
-        delta={fit.delta}
-        sub={
-          younger !== null
-            ? younger >= 0
-              ? `${fmtNumber(younger, 1)} yrs younger than you`
-              : `${fmtNumber(-younger, 1)} yrs older than you`
-            : fit.since
-        }
-      />
-      <StatTile
         label="Endurance score"
         value={fmtNumber(l.endurance_score)}
         delta={end.delta}
         sub={l.endurance_class ? sentenceCase(l.endurance_class) : undefined}
-      />
-      <StatTile
-        className="col-span-2 md:col-span-1"
-        label="Hill score"
-        value={fmtNumber(l.hill_score)}
-        delta={hill.delta}
-        sub={
-          hillLast
-            ? `endurance ${fmtNumber(hillLast.endurance)} · strength ${fmtNumber(hillLast.strength)}`
-            : undefined
-        }
       />
     </div>
   );
@@ -119,11 +83,13 @@ function Tiles({ s, age, sport }: { s: Series; age: number | null; sport: string
 export default function PerformancePage() {
   const range = usePageFilters();
   const [effSportState, setEffSportState] = useState<"ride" | "run">("ride");
+  const [predSportState, setPredSportState] = useState<"ride" | "run">("ride");
   const activeEffSport: "ride" | "run" =
     range.sport === "ride" || range.sport === "run" ? range.sport : effSportState;
+  const activePredSport: "ride" | "run" =
+    range.sport === "ride" || range.sport === "run" ? range.sport : predSportState;
   const showCycling = range.sport === null || range.sport === "ride";
   const showRunning = range.sport === null || range.sport === "run";
-  const meta = api.useQuery("get", "/api/meta");
   const perf = api.useQuery(
     "get",
     "/api/performance",
@@ -148,8 +114,6 @@ export default function PerformancePage() {
       ),
     [distances.data],
   );
-  const birth = meta.data?.athlete?.birth_date ?? null;
-  const age = birth ? ageOn(birth, range.end) : null;
 
   return (
     <>
@@ -170,10 +134,24 @@ export default function PerformancePage() {
       >
         {(p) => (
           <div className="flex flex-col gap-5">
-            <Tiles s={p} age={age} sport={range.sport} />
+            <Tiles s={p} sport={range.sport} />
             <div className="grid gap-5 lg:grid-cols-2">
               {showCycling && <PowerProgressionCard start={range.start} end={range.end} />}
               {showCycling && <DurabilityCard start={range.start} end={range.end} />}
+              {activePredSport === "ride" ? (
+                <CyclingPredictionsCard
+                  start={range.start}
+                  end={range.end}
+                  onSportSwitch={range.sport === null ? setPredSportState : undefined}
+                />
+              ) : (
+                <RaceCard
+                  data={p.race_predictions}
+                  latest={p.latest}
+                  bests={bests}
+                  onSportSwitch={range.sport === null ? setPredSportState : undefined}
+                />
+              )}
               {(showCycling || showRunning) && (
                 <QueryState
                   query={eff}
@@ -190,11 +168,6 @@ export default function PerformancePage() {
               )}
               <Vo2Card data={p.vo2max} sport={range.sport} />
               <EnduranceCard data={p.endurance} />
-              {showRunning && (
-                <RaceCard data={p.race_predictions} latest={p.latest} bests={bests} />
-              )}
-              <HillCard data={p.hill} />
-              <FitnessAgeCard data={p.fitness_age} age={age} />
             </div>
           </div>
         )}

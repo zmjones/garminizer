@@ -253,7 +253,8 @@ def efficiency(
     data = rows(
         session,
         """
-        SELECT activity_id, start_time_local::date AS day, name, sport_group, efficiency_factor,
+        SELECT activity_id, start_time_local::date AS day,
+               COALESCE(strava_name, name) AS name, sport_group, efficiency_factor,
                aerobic_decoupling_pct, avg_hr, avg_speed_mps, avg_power_w, distance_m, duration_s
         FROM garmin.activity
         WHERE start_time_local >= :start AND start_time_local < :end_excl

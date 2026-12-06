@@ -15,7 +15,8 @@ from fastapi import Depends
 from garminizer.api.deps import RangeDep, SportDep
 
 SUMMARY_COLUMNS = """
-    a.activity_id, a.name, a.sport_type, a.sport_group, a.start_time_utc, a.start_time_local,
+    a.activity_id, COALESCE(a.strava_name, a.name) AS name, a.sport_type, a.sport_group,
+    a.start_time_utc, a.start_time_local,
     a.duration_s, a.moving_s, a.distance_m, a.elevation_gain_m, a.avg_speed_mps, a.avg_hr,
     a.max_hr, a.avg_power_w, a.normalized_power_w, a.calories, a.training_load, a.aerobic_te,
     a.anaerobic_te, a.training_effect_label, a.vo2max, a.location_name,

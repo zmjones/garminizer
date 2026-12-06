@@ -18,17 +18,17 @@ import { useMode } from "@/lib/preferences";
 import { CATEGORICAL, CHROME } from "@/lib/tokens";
 
 type DurMode = "300" | "1200";
-type WindowDays = 42 | 90 | 180;
+
+const ROLLING_WINDOW_DAYS = 90;
 
 export function DurabilityCard({ start, end }: { start: string; end: string }) {
   const mode = useMode();
   const [dur, setDur] = useState<DurMode>("300");
-  const [windowDays, setWindowDays] = useState<WindowDays>(90);
 
   const q = api.useQuery(
     "get",
     "/api/performance/durability",
-    { params: { query: { start, end, window_days: windowDays, step: "month" } } },
+    { params: { query: { start, end, window_days: ROLLING_WINDOW_DAYS, step: "month" } } },
     { placeholderData: (prev) => prev },
   );
 
@@ -63,7 +63,9 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
         const pct = (v: number | null) =>
           v !== null && fresh && fresh > 0 ? ` (${fmtPercent((v / fresh) * 100)})` : "";
         return (
-          tooltipTitle(`${fmtDate(pt.day)} · ${is5 ? "5 min" : "20 min"} (${windowDays}d)`) +
+          tooltipTitle(
+            `${fmtDate(pt.day)} · ${is5 ? "5 min" : "20 min"} (${ROLLING_WINDOW_DAYS}d rolling)`,
+          ) +
           (fresh !== null ? tooltipRow(c.muted, "Fresh (0 kJ)", `${fmtNumber(fresh)} W`) : "") +
           (f15 !== null
             ? tooltipRow(cat[1]!, "After 1,500 kJ", `${fmtNumber(f15)} W${pct(f15)}`)
@@ -104,7 +106,7 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
         },
       ],
     };
-  }, [points, dur, windowDays, mode]);
+  }, [points, dur, mode]);
 
   const latest = [...points]
     .reverse()
@@ -116,31 +118,18 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
     <Card
       className="lg:col-span-2"
       title="Fatigue resistance (durability) over time"
-      subtitle={`Best ${dur === "300" ? "5-min" : "20-min"} power fresh vs late in long rides (${windowDays}-day rolling window)`}
+      subtitle={`90-day rolling best ${dur === "300" ? "5-min" : "20-min"} power fresh vs late in long rides across the selected range`}
       actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Segmented
-            size="sm"
-            label="Durability effort duration"
-            value={dur}
-            onChange={(v) => setDur(v as DurMode)}
-            options={[
-              { value: "300", label: "5 min" },
-              { value: "1200", label: "20 min" },
-            ]}
-          />
-          <Segmented
-            size="sm"
-            label="Durability rolling window"
-            value={String(windowDays)}
-            onChange={(v) => setWindowDays(Number(v) as WindowDays)}
-            options={[
-              { value: "42", label: "42 d" },
-              { value: "90", label: "90 d" },
-              { value: "180", label: "180 d" },
-            ]}
-          />
-        </div>
+        <Segmented
+          size="sm"
+          label="Durability effort duration"
+          value={dur}
+          onChange={(v) => setDur(v as DurMode)}
+          options={[
+            { value: "300", label: "5 min" },
+            { value: "1200", label: "20 min" },
+          ]}
+        />
       }
     >
       <QueryState

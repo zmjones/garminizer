@@ -21,7 +21,8 @@ export function StravaCard() {
 
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
-  const [syncTitles, setSyncTitles] = useState(false);
+  const [syncTitles, setSyncTitles] = useState(true);
+  const [syncGear, setSyncGear] = useState(true);
 
   const s = status.data;
 
@@ -54,13 +55,26 @@ export function StravaCard() {
               onChange={(e) => setSyncTitles(e.target.checked)}
               className="accent-[var(--accent)]"
             />
-            Also copy Strava activity titles onto matched Garmin activities
+            Sync Strava activity titles (preserved across Garmin syncs)
+          </label>
+          <label className="flex items-center gap-2 text-xs text-ink-2">
+            <input
+              type="checkbox"
+              checked={syncGear}
+              onChange={(e) => setSyncGear(e.target.checked)}
+              className="accent-[var(--accent)]"
+            />
+            Sync bikes &amp; shoes (gear) from Strava
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={syncMut.isPending}
-              onClick={() => syncMut.mutate({ body: { max_pages: 12, sync_titles: syncTitles } })}
+              onClick={() =>
+                syncMut.mutate({
+                  body: { max_pages: 15, sync_titles: syncTitles, sync_gear: syncGear },
+                })
+              }
               className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
             >
               {syncMut.isPending ? (
@@ -68,7 +82,7 @@ export function StravaCard() {
               ) : (
                 <RefreshCw size={14} aria-hidden />
               )}
-              {syncMut.isPending ? "Matching…" : "Match Strava activities"}
+              {syncMut.isPending ? "Syncing…" : "Sync Strava activities & gear"}
             </button>
             <button
               type="button"
@@ -84,9 +98,12 @@ export function StravaCard() {
             <p className="text-xs text-ink-2">
               Checked {fmtNumber(syncMut.data.fetched)} Strava activities ·{" "}
               <span className="font-medium text-ink">
-                {fmtNumber(syncMut.data.matched)} newly linked
+                {fmtNumber(syncMut.data.matched)} updated
               </span>{" "}
-              ({fmtNumber(syncMut.data.total_matched)} total linked).
+              ({fmtNumber(syncMut.data.total_matched)} total linked)
+              {syncMut.data.gear_synced > 0 &&
+                ` · ${fmtNumber(syncMut.data.gear_synced)} gear items (${fmtNumber(syncMut.data.gear_links)} rides linked)`}
+              .
             </p>
           )}
           {syncMut.error && (

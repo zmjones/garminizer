@@ -4070,6 +4070,11 @@ export interface components {
              */
             max_pages: number;
             /**
+             * Sync Gear
+             * @default true
+             */
+            sync_gear: boolean;
+            /**
              * Sync Titles
              * @default false
              */
@@ -4081,6 +4086,16 @@ export interface components {
             already_matched: number;
             /** Fetched */
             fetched: number;
+            /**
+             * Gear Links
+             * @default 0
+             */
+            gear_links: number;
+            /**
+             * Gear Synced
+             * @default 0
+             */
+            gear_synced: number;
             /** Matched */
             matched: number;
             /** Total Matched */

@@ -248,7 +248,7 @@ def distances(session: SessionDep, sport: SportDep) -> list[RecordsDistance]:
         """
         SELECT distance_m, seconds, activity_id, day, name FROM (
             SELECT d.distance_m, d.seconds, d.activity_id, a.start_time_local::date AS day,
-                   a.name, a.start_time_local,
+                   COALESCE(a.strava_name, a.name) AS name, a.start_time_local,
                    min(d.seconds) OVER (
                        PARTITION BY d.distance_m ORDER BY a.start_time_local, d.activity_id
                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_best
@@ -266,7 +266,7 @@ def distances(session: SessionDep, sport: SportDep) -> list[RecordsDistance]:
             session,
             """
             SELECT DISTINCT ON (d.distance_m) d.distance_m, d.seconds, d.activity_id,
-                   a.start_time_local::date AS day, a.name
+                   a.start_time_local::date AS day, COALESCE(a.strava_name, a.name) AS name
             FROM garmin.activity_best_distance d JOIN garmin.activity a USING (activity_id)
             WHERE a.sport_group = :sport
               AND a.start_time_local >= :year_start AND a.start_time_local < :year_end
@@ -312,7 +312,7 @@ def personal(session: SessionDep) -> list[RecordsPersonal]:
         session,
         """
         SELECT p.record_id, p.type_id, p.type_key, p.value, p.activity_id, p.achieved_at,
-               a.name AS activity_name
+               COALESCE(a.strava_name, a.name) AS activity_name
         FROM garmin.personal_record p LEFT JOIN garmin.activity a USING (activity_id)
         ORDER BY p.type_id, p.record_id
         """,
