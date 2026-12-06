@@ -421,6 +421,31 @@ class RideDurabilitySplitOut(Model):
     best_1200s_w: float | None
 
 
+class TrackHeatOut(Model):
+    index: int
+    start_s: int
+    end_s: int
+    duration_s: int
+    avg_power_w: float | None = None
+    np_w: float | None = None
+    p1s_w: float | None = None
+    p5s_w: float | None = None
+    p15s_w: float | None = None
+    p30s_w: float | None = None
+    p60s_w: float | None = None
+    avg_cadence: float | None = None
+    max_cadence: float | None = None
+    min_w_bal_pct: float | None = None
+
+
+class CadenceBinOut(Model):
+    cadence_rpm: int
+    peak_power_w: float
+    p95_power_w: float
+    peak_torque_nm: float
+    samples: int
+
+
 class ActivityAnalysis(Model):
     activity_id: int
     weight_kg: float | None
@@ -433,9 +458,15 @@ class ActivityAnalysis(Model):
     vi: float | None
     min_w_bal_pct: float | None
     matches_burned: int
+    surges_150_cp: int = 0
+    surges_200_cp: int = 0
+    fatigued_5s_w: float | None = None
+    fatigued_15s_w: float | None = None
     power_peaks: list[RidePeakOut]
     vam_peaks: list[RidePeakOut]
     durability: list[RideDurabilitySplitOut]
+    heats: list[TrackHeatOut]
+    cadence_profile: list[CadenceBinOut]
     w_bal_t_s: list[float]
     w_bal_pct: list[float]
 
@@ -489,10 +520,48 @@ def _ride_cp_and_weight(
     return weight_kg, None, None
 
 
+def _track_analysis_fields(
+    pwr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
+    *,
+    cad_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
+    spd_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
+    bal_full: np.ndarray[Any, np.dtype[np.float64]] | None,
+    t0: int,
+    cp_w: float | None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "surges_150_cp": 0,
+        "surges_200_cp": 0,
+        "fatigued_5s_w": None,
+        "fatigued_15s_w": None,
+        "heats": [],
+        "cadence_profile": [],
+    }
+    if pwr_1hz is None or pwr_1hz.size == 0:
+        return out
+    surges = cycling.surge_and_fatigued_sprint_summary(pwr_1hz, bal_full, cp_w)
+    out["surges_150_cp"] = surges.surges_150_cp
+    out["surges_200_cp"] = surges.surges_200_cp
+    out["fatigued_5s_w"] = surges.fatigued_5s_w
+    out["fatigued_15s_w"] = surges.fatigued_15s_w
+    heats = cycling.detect_heats(
+        pwr_1hz, cadence_1hz=cad_1hz, speed_1hz=spd_1hz, w_bal_pct=bal_full, t0_s=t0
+    )
+    if len(heats) >= 2:
+        out["heats"] = [TrackHeatOut(**h.__dict__) for h in heats]
+    if cad_1hz is not None and cad_1hz.size == pwr_1hz.size:
+        out["cadence_profile"] = [
+            CadenceBinOut(**b.__dict__) for b in cycling.torque_cadence_profile(pwr_1hz, cad_1hz)
+        ]
+    return out
+
+
 def _power_analysis_fields(
     pwr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
     hr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None,
     *,
+    cad_1hz: np.ndarray[Any, np.dtype[np.float64]] | None = None,
+    spd_1hz: np.ndarray[Any, np.dtype[np.float64]] | None = None,
     t0: int,
     weight_kg: float | None,
     cp_w: float | None,
@@ -510,6 +579,7 @@ def _power_analysis_fields(
         "durability": [],
         "w_bal_t_s": [],
         "w_bal_pct": [],
+        **_track_analysis_fields(None, cad_1hz=None, spd_1hz=None, bal_full=None, t0=t0, cp_w=cp_w),
     }
     if pwr_1hz is None or pwr_1hz.size == 0:
         return out
@@ -523,10 +593,12 @@ def _power_analysis_fields(
         out["xpower_w"] = round(xp_raw, 1) if xp_raw is not None else None
         if np_raw is not None and avg_p > 0:
             out["vi"] = round(np_raw / avg_p, 2)
+    bal_full: np.ndarray[Any, np.dtype[np.float64]] | None = None
     if cp_w is not None and w_prime_j is not None:
         above = np.maximum(np.where(np.isfinite(pwr_1hz), pwr_1hz - cp_w, 0.0), 0.0)
         out["work_above_cp_kj"] = round(float(np.sum(above)) / 1000.0, 1)
         bal, min_w_bal, matches = cycling.w_prime_balance(pwr_1hz, cp_w, w_prime_j)
+        bal_full = bal
         t_grid = np.arange(bal.size, dtype=np.float64) + float(t0)
         idx = lttb(t_grid, bal, 600)
         out["min_w_bal_pct"] = min_w_bal
@@ -551,6 +623,11 @@ def _power_analysis_fields(
         )
         for sp in cycling.durability_splits(pwr_1hz)
     ]
+    out.update(
+        _track_analysis_fields(
+            pwr_1hz, cad_1hz=cad_1hz, spd_1hz=spd_1hz, bal_full=bal_full, t0=t0, cp_w=cp_w
+        )
+    )
     return out
 
 
@@ -560,7 +637,8 @@ def activity_analysis(activity_id: int, session: SessionDep) -> ActivityAnalysis
     act = one(
         session,
         """
-        SELECT activity_id, start_time_local, avg_power_w, exclude_power, exclude_hr
+        SELECT activity_id, start_time_local, avg_power_w, exclude_power, exclude_hr,
+               exclude_speed, sport_group
         FROM garmin.activity WHERE activity_id = :id
         """,
         id=activity_id,
@@ -571,7 +649,7 @@ def activity_analysis(activity_id: int, session: SessionDep) -> ActivityAnalysis
     sample_rows = rows(
         session,
         """
-        SELECT t_s, distance_m, altitude_m, hr, power_w
+        SELECT t_s, distance_m, altitude_m, hr, power_w, cadence, speed_mps
         FROM garmin.activity_sample WHERE activity_id = :id ORDER BY t_s
         """,
         id=activity_id,
@@ -593,6 +671,16 @@ def activity_analysis(activity_id: int, session: SessionDep) -> ActivityAnalysis
     hr_1hz = curves.resample_1hz(t_raw, hr_raw) if hr_raw is not None else None
     alt_1hz = curves.resample_1hz(t_raw, _col([r["altitude_m"] for r in sample_rows]))
     dist_1hz = curves.resample_1hz(t_raw, _col([r["distance_m"] for r in sample_rows]))
+    cad_1hz = curves.resample_1hz(t_raw, _col([r["cadence"] for r in sample_rows]))
+    spd_raw = (
+        curves.clean_speed(
+            _col([r["speed_mps"] for r in sample_rows]),
+            sport_group=str(act["sport_group"]),
+        )
+        if not act["exclude_speed"]
+        else None
+    )
+    spd_1hz = curves.resample_1hz(t_raw, spd_raw) if spd_raw is not None else None
 
     pwr_1hz: np.ndarray[Any, np.dtype[np.float64]] | None = None
     if not act["exclude_power"]:
@@ -601,7 +689,14 @@ def activity_analysis(activity_id: int, session: SessionDep) -> ActivityAnalysis
             pwr_1hz = curves.resample_1hz(t_raw, p_clean)
 
     power_fields = _power_analysis_fields(
-        pwr_1hz, hr_1hz, t0=t0, weight_kg=weight_kg, cp_w=cp_w, w_prime_j=w_prime_j
+        pwr_1hz,
+        hr_1hz,
+        cad_1hz=cad_1hz,
+        spd_1hz=spd_1hz,
+        t0=t0,
+        weight_kg=weight_kg,
+        cp_w=cp_w,
+        w_prime_j=w_prime_j,
     )
     vam_peaks = [
         RidePeakOut(

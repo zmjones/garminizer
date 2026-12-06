@@ -6,11 +6,14 @@ import numpy as np
 import pytest
 
 from garminizer.analytics.cycling import (
+    detect_heats,
     durability_splits,
     estimate_cycling_vo2max,
     fit_cp_wprime,
     ride_power_peaks,
     ride_vam_peaks,
+    surge_and_fatigued_sprint_summary,
+    torque_cadence_profile,
     w_prime_balance,
     xpower,
 )
@@ -133,3 +136,49 @@ def test_durability_splits_tracks_power_after_kj() -> None:
     assert splits[0].best_300s_w == pytest.approx(300.0)
     assert splits[1000].best_300s_w == pytest.approx(300.0)
     assert splits[0].best_1200s_w == pytest.approx(275.0, abs=0.5)
+
+
+def test_detect_heats_splits_multi_race_session() -> None:
+    # Warmup (120 s), rest (120 s), Heat 1 (90 s w/ 900 W), rest (180 s), Final (90 s w/ 810 W)
+    heat1 = np.concatenate([np.full(75, 280.0), np.full(15, 900.0)])
+    final = np.concatenate([np.full(75, 260.0), np.full(15, 810.0)])
+    p = np.concatenate([np.full(120, 180.0), np.zeros(120), heat1, np.zeros(180), final])
+    cad = np.where(p > 0, 105.0, 0.0)
+    spd = np.where(p > 0, 11.0, 0.0)
+    heats = detect_heats(p, cadence_1hz=cad, speed_1hz=spd, min_gap_s=60, min_heat_s=45)
+    assert len(heats) == 3
+    assert heats[1].p15s_w == pytest.approx(900.0)
+    assert heats[2].p15s_w == pytest.approx(810.0)
+    assert heats[1].max_cadence == pytest.approx(105.0)
+
+
+def test_torque_cadence_profile_bins_power_and_torque() -> None:
+    # 10 samples at 90 rpm / 900 W and 10 samples at 120 rpm / 1200 W (same torque ~95.5 N*m)
+    p = np.concatenate([np.full(10, 900.0), np.full(10, 1200.0)])
+    c = np.concatenate([np.full(10, 90.0), np.full(10, 120.0)])
+    bins = {b.cadence_rpm: b for b in torque_cadence_profile(p, c)}
+    assert 90 in bins and 120 in bins
+    assert bins[90].peak_power_w == pytest.approx(900.0)
+    assert bins[120].peak_power_w == pytest.approx(1200.0)
+    assert bins[90].peak_torque_nm == pytest.approx(95.5, abs=0.2)
+    assert bins[120].peak_torque_nm == pytest.approx(95.5, abs=0.2)
+
+
+def test_surge_and_fatigued_sprint_summary() -> None:
+    # CP = 300 W (150% = 450 W, 200% = 600 W). Two surges >= 600 W plus one at 500 W.
+    p = np.concatenate(
+        [
+            np.full(30, 250.0),
+            np.full(10, 650.0),  # surge >150% and >200%
+            np.full(20, 250.0),
+            np.full(10, 500.0),  # surge >150% only
+            np.full(20, 250.0),
+            np.full(15, 720.0),  # surge >150% and >200% while W'bal < 50%
+        ]
+    )
+    wb = np.concatenate([np.full(90, 80.0), np.full(15, 35.0)])
+    summary = surge_and_fatigued_sprint_summary(p, wb, cp_w=300.0)
+    assert summary.surges_150_cp == 3
+    assert summary.surges_200_cp == 2
+    assert summary.fatigued_5s_w == pytest.approx(720.0)
+    assert summary.fatigued_15s_w == pytest.approx(720.0)

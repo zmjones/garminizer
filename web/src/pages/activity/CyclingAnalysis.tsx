@@ -167,6 +167,35 @@ export function CyclingAnalysis({
                 </div>
               </dl>
 
+              {(a.surges_150_cp > 0 || a.fatigued_5s_w != null || a.fatigued_15s_w != null) && (
+                <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-card border border-line bg-surface-2 p-2.5">
+                    <dt className="text-xs text-ink-3">Surges &gt; 150% CP</dt>
+                    <dd className="mt-0.5 text-base font-semibold text-ink tabular">
+                      {a.surges_150_cp}
+                    </dd>
+                  </div>
+                  <div className="rounded-card border border-line bg-surface-2 p-2.5">
+                    <dt className="text-xs text-ink-3">Surges &gt; 200% CP</dt>
+                    <dd className="mt-0.5 text-base font-semibold text-ink tabular">
+                      {a.surges_200_cp}
+                    </dd>
+                  </div>
+                  <div className="rounded-card border border-line bg-surface-2 p-2.5">
+                    <dt className="text-xs text-ink-3">5s sprint (W&apos;bal &lt; 50%)</dt>
+                    <dd className="mt-0.5 text-base font-semibold text-ink tabular">
+                      {a.fatigued_5s_w != null ? `${fmtNumber(a.fatigued_5s_w)} W` : DASH}
+                    </dd>
+                  </div>
+                  <div className="rounded-card border border-line bg-surface-2 p-2.5">
+                    <dt className="text-xs text-ink-3">15s sprint (W&apos;bal &lt; 50%)</dt>
+                    <dd className="mt-0.5 text-base font-semibold text-ink tabular">
+                      {a.fatigued_15s_w != null ? `${fmtNumber(a.fatigued_15s_w)} W` : DASH}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+
               {a.w_bal_t_s.length > 0 && (
                 <div className="mt-4">
                   <Chart
@@ -177,6 +206,96 @@ export function CyclingAnalysis({
                 </div>
               )}
             </Card>
+
+            {a.heats.length >= 2 && (
+              <Card
+                title={`Detected heats / race blocks (${a.heats.length})`}
+                subtitle="Auto-split on infield rest gaps (>= 60 s) · click any heat to highlight on streams & map"
+                actions={(() => {
+                  const first = a.heats[0];
+                  const last = a.heats[a.heats.length - 1];
+                  const ref15 =
+                    first?.p15s_w && last?.p15s_w
+                      ? Math.round((last.p15s_w / first.p15s_w) * 100)
+                      : null;
+                  if (ref15 == null) return undefined;
+                  return (
+                    <span className="rounded-pill bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink-2 tabular">
+                      Heat 1 → Final 15s: {ref15}%
+                    </span>
+                  );
+                })()}
+              >
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-rule text-xs text-ink-3">
+                        <th className="py-1.5 pr-3 text-left font-medium">Block</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Duration</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">xPower</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">5s</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">15s</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">30s</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">60s</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Max rpm</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Min W&apos;bal</th>
+                        <th className="py-1.5 pl-2.5 text-right font-medium">Window</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line tabular">
+                      {a.heats.map((h) => {
+                        const active =
+                          selection !== null &&
+                          selection[0] === h.start_s &&
+                          selection[1] === h.end_s;
+                        const label =
+                          h.index === a.heats.length
+                            ? `Heat ${h.index} (Final)`
+                            : `Heat ${h.index}`;
+                        return (
+                          <tr
+                            key={h.index}
+                            onClick={() => onSelect(active ? null : [h.start_s, h.end_s])}
+                            className={`cursor-pointer transition hover:bg-surface-2 ${
+                              active ? "bg-surface-2 font-medium" : ""
+                            }`}
+                          >
+                            <td className="py-1.5 pr-3 font-medium text-ink">{label}</td>
+                            <td className="px-2.5 py-1.5 text-right text-ink-2">
+                              {fmtDuration(h.duration_s)}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-ink-2">
+                              {h.np_w != null ? `${fmtNumber(h.np_w)} W` : DASH}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-semibold text-ink">
+                              {h.p5s_w != null ? `${fmtNumber(h.p5s_w)} W` : DASH}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-semibold text-ink">
+                              {h.p15s_w != null ? `${fmtNumber(h.p15s_w)} W` : DASH}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-ink-2">
+                              {h.p30s_w != null ? `${fmtNumber(h.p30s_w)} W` : DASH}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-ink-2">
+                              {h.p60s_w != null ? `${fmtNumber(h.p60s_w)} W` : DASH}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-ink-2">
+                              {h.max_cadence != null ? fmtNumber(h.max_cadence) : DASH}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-ink-2">
+                              {h.min_w_bal_pct != null ? `${fmtNumber(h.min_w_bal_pct, 0)}%` : DASH}
+                            </td>
+                            <td className="py-1.5 pl-2.5 text-right text-xs text-ink-3">
+                              {fmtDuration(h.start_s)} – {fmtDuration(h.end_s)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            )}
 
             <Card
               title="Peak efforts (Sauce-style)"

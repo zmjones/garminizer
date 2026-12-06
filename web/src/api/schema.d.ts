@@ -1119,6 +1119,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/track/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Track Summary
+         * @description Track & racing dashboard: sprint progression, torque-cadence profile, and race log.
+         */
+        get: operations["track_summary_api_track_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/training/effects": {
         parameters: {
             query?: never;
@@ -1360,10 +1380,18 @@ export interface components {
         ActivityAnalysis: {
             /** Activity Id */
             activity_id: number;
+            /** Cadence Profile */
+            cadence_profile: components["schemas"]["CadenceBinOut"][];
             /** Cp W */
             cp_w: number | null;
             /** Durability */
             durability: components["schemas"]["RideDurabilitySplitOut"][];
+            /** Fatigued 5S W */
+            fatigued_5s_w?: number | null;
+            /** Fatigued 15S W */
+            fatigued_15s_w?: number | null;
+            /** Heats */
+            heats: components["schemas"]["TrackHeatOut"][];
             /** Matches Burned */
             matches_burned: number;
             /** Min W Bal Pct */
@@ -1372,6 +1400,16 @@ export interface components {
             np_w: number | null;
             /** Power Peaks */
             power_peaks: components["schemas"]["RidePeakOut"][];
+            /**
+             * Surges 150 Cp
+             * @default 0
+             */
+            surges_150_cp: number;
+            /**
+             * Surges 200 Cp
+             * @default 0
+             */
+            surges_200_cp: number;
             /** Vam Peaks */
             vam_peaks: components["schemas"]["RidePeakOut"][];
             /** Vi */
@@ -1771,6 +1809,19 @@ export interface components {
             visceral_fat: number | null;
             /** Weight Kg */
             weight_kg: number;
+        };
+        /** CadenceBinOut */
+        CadenceBinOut: {
+            /** Cadence Rpm */
+            cadence_rpm: number;
+            /** P95 Power W */
+            p95_power_w: number;
+            /** Peak Power W */
+            peak_power_w: number;
+            /** Peak Torque Nm */
+            peak_torque_nm: number;
+            /** Samples */
+            samples: number;
         };
         /** CalendarDay */
         CalendarDay: {
@@ -4359,6 +4410,118 @@ export interface components {
             /** Points */
             points: number[][];
         };
+        /** TrackHeatOut */
+        TrackHeatOut: {
+            /** Avg Cadence */
+            avg_cadence?: number | null;
+            /** Avg Power W */
+            avg_power_w?: number | null;
+            /** Duration S */
+            duration_s: number;
+            /** End S */
+            end_s: number;
+            /** Index */
+            index: number;
+            /** Max Cadence */
+            max_cadence?: number | null;
+            /** Min W Bal Pct */
+            min_w_bal_pct?: number | null;
+            /** Np W */
+            np_w?: number | null;
+            /** P1S W */
+            p1s_w?: number | null;
+            /** P5S W */
+            p5s_w?: number | null;
+            /** P15S W */
+            p15s_w?: number | null;
+            /** P30S W */
+            p30s_w?: number | null;
+            /** P60S W */
+            p60s_w?: number | null;
+            /** Start S */
+            start_s: number;
+        };
+        /** TrackProgressionPoint */
+        TrackProgressionPoint: {
+            /** Cp W */
+            cp_w: number | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** P1S W */
+            p1s_w: number | null;
+            /** P5S W */
+            p5s_w: number | null;
+            /** P15S W */
+            p15s_w: number | null;
+            /** P30S W */
+            p30s_w: number | null;
+            /** P60S W */
+            p60s_w: number | null;
+            /** P300S W */
+            p300s_w: number | null;
+            /** Rides */
+            rides: number;
+            /** W Prime Kj */
+            w_prime_kj: number | null;
+        };
+        /** TrackRaceRow */
+        TrackRaceRow: {
+            /** Activity Id */
+            activity_id: number;
+            /** Avg Power W */
+            avg_power_w: number | null;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Duration S */
+            duration_s: number | null;
+            /** Gear Name */
+            gear_name: string | null;
+            /** Is Strava Race */
+            is_strava_race: boolean;
+            /** Max Cadence */
+            max_cadence: number | null;
+            /** Name */
+            name: string;
+            /** Np W */
+            np_w: number | null;
+            /** P1S W */
+            p1s_w: number | null;
+            /** P5S W */
+            p5s_w: number | null;
+            /** P15S W */
+            p15s_w: number | null;
+            /** P30S W */
+            p30s_w: number | null;
+            /** P60S W */
+            p60s_w: number | null;
+            /** P300S W */
+            p300s_w: number | null;
+        };
+        /** TrackSummary */
+        TrackSummary: {
+            /** Cadence Profile */
+            cadence_profile: components["schemas"]["CadenceBinOut"][];
+            /** Max Cadence Rpm */
+            max_cadence_rpm: number | null;
+            /** Optimal Cadence Rpm */
+            optimal_cadence_rpm: number | null;
+            /** Peak Torque Nm */
+            peak_torque_nm: number | null;
+            /** Progression */
+            progression: components["schemas"]["TrackProgressionPoint"][];
+            /** Race Count */
+            race_count: number;
+            /** Races */
+            races: components["schemas"]["TrackRaceRow"][];
+            /** Scope */
+            scope: string;
+        };
         /** TrainingEffectActivity */
         TrainingEffectActivity: {
             /** Activity Id */
@@ -6826,6 +6989,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncStatus"];
+                };
+            };
+        };
+    };
+    track_summary_api_track_summary_get: {
+        parameters: {
+            query?: {
+                /** @description Last day (default: last day with data) */
+                end?: string | null;
+                scope?: "races" | "track" | "all";
+                /** @description First day (default: 1 year before end) */
+                start?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

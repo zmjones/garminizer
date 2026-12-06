@@ -59,6 +59,47 @@ class DurabilitySplit:
     best_1200s_w: float | None
 
 
+@dataclass(frozen=True)
+class TrackHeat:
+    """One discrete race / heat / warmup block separated by infield rest."""
+
+    index: int
+    start_s: int
+    end_s: int
+    duration_s: int
+    avg_power_w: float | None
+    np_w: float | None
+    p1s_w: float | None
+    p5s_w: float | None
+    p15s_w: float | None
+    p30s_w: float | None
+    p60s_w: float | None
+    avg_cadence: float | None
+    max_cadence: float | None
+    min_w_bal_pct: float | None
+
+
+@dataclass(frozen=True)
+class CadenceBin:
+    """Peak power and crank torque (N*m) inside a 5-rpm cadence band."""
+
+    cadence_rpm: int
+    peak_power_w: float
+    p95_power_w: float
+    peak_torque_nm: float
+    samples: int
+
+
+@dataclass(frozen=True)
+class SurgeSummary:
+    """Omnium-style repeated surge counts and fatigued sprint power (at W'bal < 50%)."""
+
+    surges_150_cp: int
+    surges_200_cp: int
+    fatigued_5s_w: float | None
+    fatigued_15s_w: float | None
+
+
 def _estimate_p_max(mmp: Mapping[int, float]) -> float:
     """Estimate instantaneous neuromuscular ceiling Pmax (W) from short-duration MMP."""
     candidates: list[float] = []
@@ -427,3 +468,220 @@ def durability_splits(
         if b5 is not None or b20 is not None:
             out.append(DurabilitySplit(after_kj=label_val, best_300s_w=b5, best_1200s_w=b20))
     return out
+
+
+def _heat_peak(seg: FloatArray, dur: int) -> float | None:
+    hit = _best_window_index(seg, dur)
+    return round(hit[1], 1) if hit is not None and hit[1] > 0 else None
+
+
+def _bridge_short_gaps(active: list[bool], min_gap_s: int) -> list[bool]:
+    out = list(active)
+    n = len(out)
+    i = 0
+    while i < n:
+        if out[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not out[j]:
+            j += 1
+        if i > 0 and j < n and (j - i) < min_gap_s:
+            for k in range(i, j):
+                out[k] = True
+        i = j
+    return out
+
+
+def _build_heat(
+    index: int,
+    start: int,
+    end: int,
+    p: FloatArray,
+    *,
+    cad: FloatArray | None,
+    wb: FloatArray | None,
+    t0_s: int,
+) -> TrackHeat | None:
+    seg_p = p[start:end]
+    fin_p = seg_p[np.isfinite(seg_p) & (seg_p >= 0)]
+    avg_p = round(float(np.mean(fin_p)), 1) if fin_p.size >= 10 else None
+    p1 = _heat_peak(seg_p, 1)
+    if not ((avg_p is not None and avg_p >= 35.0) or (p1 is not None and p1 >= 200.0)):
+        return None
+    xp = xpower(seg_p)
+    avg_c: float | None = None
+    max_c: float | None = None
+    if cad is not None and cad.size == p.size:
+        sc = cad[start:end]
+        fc = sc[np.isfinite(sc) & (sc > 0)]
+        if fc.size >= 5:
+            avg_c = round(float(np.mean(fc)), 0)
+            max_c = round(float(np.max(fc)), 0)
+    min_wb: float | None = None
+    if wb is not None and wb.size == p.size:
+        sw = wb[start:end]
+        fw = sw[np.isfinite(sw)]
+        if fw.size > 0:
+            min_wb = round(float(np.min(fw)), 1)
+    return TrackHeat(
+        index=index,
+        start_s=t0_s + start,
+        end_s=t0_s + end,
+        duration_s=end - start,
+        avg_power_w=avg_p,
+        np_w=round(xp, 1) if xp is not None else None,
+        p1s_w=p1,
+        p5s_w=_heat_peak(seg_p, 5),
+        p15s_w=_heat_peak(seg_p, 15),
+        p30s_w=_heat_peak(seg_p, 30),
+        p60s_w=_heat_peak(seg_p, 60),
+        avg_cadence=avg_c,
+        max_cadence=max_c,
+        min_w_bal_pct=min_wb,
+    )
+
+
+def detect_heats(
+    power_1hz: ArrayLike,
+    *,
+    cadence_1hz: ArrayLike | None = None,
+    speed_1hz: ArrayLike | None = None,
+    w_bal_pct: ArrayLike | None = None,
+    t0_s: int = 0,
+    min_gap_s: int = 60,
+    min_heat_s: int = 45,
+) -> list[TrackHeat]:
+    """Segment a multi-race session (e.g. TNR Omnium / Keirin night) into discrete heats.
+
+    A heat break occurs whenever active riding stops (speed < 1.5 m/s, or power < 15 W and
+    cadence < 20 rpm when speed is absent) for at least ``min_gap_s`` continuous seconds.
+    """
+    p = np.asarray(power_1hz, dtype=np.float64).ravel()
+    n = p.size
+    if n < min_heat_s:
+        return []
+    cad = np.asarray(cadence_1hz, dtype=np.float64).ravel() if cadence_1hz is not None else None
+    spd = np.asarray(speed_1hz, dtype=np.float64).ravel() if speed_1hz is not None else None
+    wb = np.asarray(w_bal_pct, dtype=np.float64).ravel() if w_bal_pct is not None else None
+
+    p_active = np.isfinite(p) & (p >= 15.0)
+    c_active = (cad is not None and cad.size == n) and (np.isfinite(cad) & (cad >= 20.0))
+    if spd is not None and spd.size == n and np.isfinite(spd).sum() >= min_heat_s:
+        active = (np.isfinite(spd) & (spd >= 1.5)) | p_active
+    else:
+        active = p_active | (c_active if isinstance(c_active, np.ndarray) else False)
+
+    active_list = _bridge_short_gaps(active.tolist(), min_gap_s)
+    heats: list[TrackHeat] = []
+    i = 0
+    while i < n:
+        if not active_list[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and active_list[j]:
+            j += 1
+        if (j - i) >= min_heat_s:
+            heat = _build_heat(len(heats) + 1, i, j, p, cad=cad, wb=wb, t0_s=t0_s)
+            if heat is not None:
+                heats.append(heat)
+        i = j
+    return heats
+
+
+def torque_cadence_profile(
+    power_w: ArrayLike,
+    cadence_rpm: ArrayLike,
+    *,
+    bin_width: int = 5,
+    min_cad: int = 55,
+    max_cad: int = 145,
+) -> list[CadenceBin]:
+    """Force-velocity profile: peak power (W) and crank torque (N*m) per cadence band."""
+    p = np.asarray(power_w, dtype=np.float64).ravel()
+    c = np.asarray(cadence_rpm, dtype=np.float64).ravel()
+    if p.size == 0 or c.size != p.size:
+        return []
+    valid = (
+        np.isfinite(p) & np.isfinite(c) & (p > 0.0) & (c >= min_cad) & (c <= max_cad + bin_width)
+    )
+    if not valid.any():
+        return []
+    pv = p[valid]
+    cv = c[valid]
+    omega = 2.0 * math.pi * cv / 60.0
+    torque = pv / omega
+    # Reject physically impossible crank torque (> 260 N*m) artifacts.
+    ok = torque <= 260.0
+    pv, cv, torque = pv[ok], cv[ok], torque[ok]
+    if pv.size == 0:
+        return []
+    bins = (np.floor(cv / bin_width) * bin_width).astype(np.int32)
+    out: list[CadenceBin] = []
+    for b in range(min_cad, max_cad + 1, bin_width):
+        m_bin = bins == b
+        cnt = int(m_bin.sum())
+        if cnt < 3:
+            continue
+        pb = pv[m_bin]
+        tb = torque[m_bin]
+        out.append(
+            CadenceBin(
+                cadence_rpm=b,
+                peak_power_w=round(float(np.max(pb)), 0),
+                p95_power_w=round(float(np.percentile(pb, 95)), 0),
+                peak_torque_nm=round(float(np.max(tb)), 1),
+                samples=cnt,
+            )
+        )
+    return out
+
+
+def _count_surges(p: FloatArray, threshold_w: float, min_dur_s: int = 3, gap_s: int = 10) -> int:
+    above = (np.isfinite(p) & (p >= threshold_w)).tolist()
+    n = len(above)
+    count = 0
+    i = 0
+    last_end = -gap_s - 1
+    while i < n:
+        if not above[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and above[j]:
+            j += 1
+        if (j - i) >= min_dur_s and (i - last_end) >= gap_s:
+            count += 1
+            last_end = j
+        i = j
+    return count
+
+
+def surge_and_fatigued_sprint_summary(
+    power_1hz: ArrayLike,
+    w_bal_pct: ArrayLike | None,
+    cp_w: float | None,
+) -> SurgeSummary:
+    """Count Omnium-style surges (>150% / >200% CP) and best sprint power when W'bal < 50%."""
+    p = np.asarray(power_1hz, dtype=np.float64).ravel()
+    if p.size == 0:
+        return SurgeSummary(0, 0, None, None)
+    t150 = (cp_w * 1.5) if cp_w and cp_w > 50 else 450.0
+    t200 = (cp_w * 2.0) if cp_w and cp_w > 50 else 650.0
+    s150 = _count_surges(p, t150)
+    s200 = _count_surges(p, t200)
+    f5: float | None = None
+    f15: float | None = None
+    if w_bal_pct is not None:
+        wb = np.asarray(w_bal_pct, dtype=np.float64).ravel()
+        if wb.size == p.size:
+            fatigued = np.where(np.isfinite(wb) & (wb < 50.0), p, np.nan)
+            f5 = _heat_peak(fatigued, 5)
+            f15 = _heat_peak(fatigued, 15)
+    return SurgeSummary(
+        surges_150_cp=s150,
+        surges_200_cp=s200,
+        fatigued_5s_w=f5,
+        fatigued_15s_w=f15,
+    )

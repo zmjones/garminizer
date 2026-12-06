@@ -16,6 +16,7 @@ import {
   TrendingUp,
   Trophy,
   Utensils,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 
@@ -42,6 +43,13 @@ export const NAV: { section: string; items: NavItem[] }[] = [
       { to: "/activities", label: "Activities", icon: ListOrdered, filters: "range+sport" },
       { to: "/training", label: "Training load", icon: TrendingUp, filters: "range+sport" },
       { to: "/performance", label: "Performance", icon: Gauge, filters: "range+sport" },
+      {
+        to: "/track",
+        label: "Track & racing",
+        icon: Zap,
+        filters: "range",
+        defaultPreset: "365d",
+      },
       { to: "/records", label: "Records", icon: Trophy, filters: "sport", defaultSport: "ride" },
       {
         to: "/calendar",

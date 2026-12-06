@@ -30,6 +30,7 @@ const routeTree = rootRoute.addChildren([
   activityRoute,
   page("/training", () => import("@/pages/training")),
   page("/performance", () => import("@/pages/performance")),
+  page("/track", () => import("@/pages/track")),
   page("/records", () => import("@/pages/records")),
   page("/health", () => import("@/pages/health")),
   page("/sleep", () => import("@/pages/sleep")),

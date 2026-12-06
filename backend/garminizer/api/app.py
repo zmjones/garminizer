@@ -30,6 +30,7 @@ from garminizer.api.routers import (
     sleep,
     strava,
     sync,
+    track,
     training,
     wellness,
     year,
@@ -55,6 +56,7 @@ ROUTERS = (
     goal,
     strava,
     sync,
+    track,
 )
 DEFAULT_WEB_DIST = Path(__file__).resolve().parents[3] / "web" / "dist"
 

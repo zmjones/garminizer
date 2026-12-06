@@ -388,10 +388,16 @@ def strava_sync(body: StravaSyncIn, session: SessionDep) -> StravaSyncResult:
             gid = item.get("gear_id")
             if body.sync_gear and isinstance(gid, str) and gid.strip():
                 gear_pairs.append((best_aid, gid.strip()))
-            if existing_sid == sid and not body.sync_titles:
+            raw_wt = item.get("workout_type")
+            wt_val = int(raw_wt) if isinstance(raw_wt, int) else None
+            if existing_sid == sid and not body.sync_titles and wt_val is None:
                 already += 1
                 continue
-            vals: dict[str, Any] = {"strava_id": sid, "strava_name": s_name}
+            vals: dict[str, Any] = {
+                "strava_id": sid,
+                "strava_name": s_name,
+                "strava_workout_type": wt_val,
+            }
             if body.sync_titles and s_name:
                 vals["name"] = s_name
             session.execute(

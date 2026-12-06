@@ -178,6 +178,7 @@ One row per recorded activity (summary values).
 | best_1200s_after_2000kj_w | real | yes | Best 20-min power (W) after burning 2000 kJ in this activity |
 | strava_id | bigint | yes | Matched Strava activity ID for external linking |
 | strava_name | text | yes | Matched Strava activity title |
+| strava_workout_type | smallint | yes | Strava workout_type (11 = cycling race, 1 = running race) |
 | aerobic_decoupling_pct | real | yes | Pa:HR drift first vs second half (computed by Garminizer) |
 | efficiency_factor | real | yes | Output per heartbeat: (m/min or W) / bpm (computed by Garminizer) |
 | analytics_version | smallint | no | Version of the analytics that processed this activity |

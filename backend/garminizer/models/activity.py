@@ -117,6 +117,9 @@ class Activity(Base):
         comment="Matched Strava activity ID for external linking"
     )
     strava_name: Mapped[str | None] = mapped_column(comment="Matched Strava activity title")
+    strava_workout_type: Mapped[Small | None] = mapped_column(
+        comment="Strava workout_type (11 = cycling race, 1 = running race)"
+    )
     aerobic_decoupling_pct: Mapped[Real | None] = mapped_column(
         comment="Pa:HR drift first vs second half (computed by Garminizer)"
     )
