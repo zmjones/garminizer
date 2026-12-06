@@ -94,3 +94,12 @@ def test_quick_job_is_scheduled_hourly_unless_turned_off(
     assert ("quick" in jobs) is scheduled
     if scheduled:
         assert jobs["quick"].trigger.interval.total_seconds() == 3600
+
+
+def test_jobs_missed_while_asleep_run_once_on_waking(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path, tz="UTC", _env_file=None)
+    deps = service.SyncDeps(lambda: None, settings)  # type: ignore[arg-type, return-value]
+    jobs = worker.build_scheduler(settings, deps).get_jobs()
+    assert {j.id for j in jobs} >= {"incremental", "quick", "backfill", "backup"}
+    for job in jobs:  # no grace limit: a late job runs instead of waiting for its next slot
+        assert (job.id, job.misfire_grace_time, job.coalesce) == (job.id, None, True)

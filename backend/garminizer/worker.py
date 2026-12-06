@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -73,8 +73,15 @@ def job_backup(settings: Settings) -> None:
         log.exception("backup failed")
 
 
+ONCE_ON_WAKE: dict[str, Any] = {"max_instances": 1, "coalesce": True, "misfire_grace_time": None}
+
+
 def build_scheduler(settings: Settings, deps: SyncDeps) -> BlockingScheduler:
     tz = ZoneInfo(settings.tz)
+    # A computer that slept past a run time wakes with every job late. APScheduler's default
+    # (misfire_grace_time=1 s) then skips them until their next slot, up to an hour later for the
+    # weigh-in sync and a day for the backup. No grace limit + coalesce (ONCE_ON_WAKE): each
+    # missed job runs once, right after waking.
     scheduler = BlockingScheduler(timezone=tz)
     now = datetime.now(tz)
     scheduler.add_job(
@@ -84,8 +91,7 @@ def build_scheduler(settings: Settings, deps: SyncDeps) -> BlockingScheduler:
         next_run_time=now + timedelta(seconds=30),
         args=[deps],
         id="incremental",
-        max_instances=1,
-        coalesce=True,
+        **ONCE_ON_WAKE,
     )
     if settings.quick_sync_minutes > 0:
         scheduler.add_job(
@@ -95,8 +101,7 @@ def build_scheduler(settings: Settings, deps: SyncDeps) -> BlockingScheduler:
             next_run_time=now + timedelta(minutes=settings.quick_sync_minutes),
             args=[deps],
             id="quick",
-            max_instances=1,
-            coalesce=True,
+            **ONCE_ON_WAKE,
         )
     scheduler.add_job(
         job_backfill,
@@ -105,8 +110,7 @@ def build_scheduler(settings: Settings, deps: SyncDeps) -> BlockingScheduler:
         next_run_time=now + timedelta(minutes=3),
         args=[deps, scheduler],
         id="backfill",
-        max_instances=1,
-        coalesce=True,
+        **ONCE_ON_WAKE,
     )
     scheduler.add_job(
         job_backup,
@@ -115,8 +119,7 @@ def build_scheduler(settings: Settings, deps: SyncDeps) -> BlockingScheduler:
         minute=30,
         args=[settings],
         id="backup",
-        max_instances=1,
-        coalesce=True,
+        **ONCE_ON_WAKE,
     )
     return scheduler
 

@@ -121,6 +121,8 @@ class Dataset:
     keys: Callable[[Session], list[str]] | None = None
     requires_profile_id: bool = False
     binary: bool = False
+    # Top-level fields that do not count as a change of the payload (see store.store_raw).
+    volatile: frozenset[str] = frozenset()
 
     def fetch(self, client: GarminClient, unit: Unit, ctx: FetchContext) -> Any:
         """One Garmin request for ``unit`` (raises the client's GarminError subclasses)."""
@@ -129,6 +131,21 @@ class Dataset:
         args, kwargs = self.args(unit, ctx)
         return client.call(self.method, *args, **kwargs)
 
+
+# Account values Garmin repeats in every activity-list item. When one of them changes (a role
+# list in another order, a new profile picture), every activity would look edited and the
+# incremental sync would walk the whole history and refetch every activity's details.
+ACTIVITY_ACCOUNT_FIELDS = frozenset(
+    {
+        "ownerDisplayName",
+        "ownerFullName",
+        "ownerProfileImageUrlLarge",
+        "ownerProfileImageUrlMedium",
+        "ownerProfileImageUrlSmall",
+        "userPro",
+        "userRoles",
+    }
+)
 
 REGISTRY: tuple[Dataset, ...] = (
     # --- static: profile, devices, gear, records ------------------------------------------
@@ -177,7 +194,15 @@ REGISTRY: tuple[Dataset, ...] = (
         "goals", "static", "get_goals", p.parse_goals, ("goal",), args=_goal_status, keys=_goal_keys
     ),
     # --- activities -------------------------------------------------------------------------
-    Dataset("activity", "activity", "get_activities", p.parse_activity, ("activity",), _page),
+    Dataset(
+        "activity",
+        "activity",
+        "get_activities",
+        p.parse_activity,
+        ("activity",),
+        _page,
+        volatile=ACTIVITY_ACCOUNT_FIELDS,
+    ),
     Dataset(
         "activity_summary",
         "detail",

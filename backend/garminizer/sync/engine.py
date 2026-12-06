@@ -272,7 +272,9 @@ def parse_payload(
 
 def _ingest(session: Session, run: _Run, ds: Dataset, key: str, payload: Any) -> bool:
     """Store the raw payload, parse it when new/changed/unparsed. Returns True if changed."""
-    state = store.store_raw(session, ds.name, key, ds.method or "login", payload)
+    state = store.store_raw(
+        session, ds.name, key, ds.method or "login", payload, ignore=ds.volatile
+    )
     if state.changed or not state.parsed:
         parse_payload(session, ds, key, payload, run)
     return state.changed

@@ -50,15 +50,44 @@ def is_empty(payload: Any) -> bool:
     return payload is None or payload in ({}, [])
 
 
-def store_raw(session: Session, dataset: str, key: str, endpoint: str, payload: Any) -> RawState:
-    """Upsert one response. Unchanged content keeps parsed_at; changed content resets it."""
-    digest = sha256_of(payload)
+def change_digest(payload: Any, ignore: frozenset[str] = frozenset()) -> str:
+    """sha256 of the payload without the top-level fields in `ignore` (change detection)."""
+    if ignore and isinstance(payload, dict):
+        payload = {k: v for k, v in payload.items() if k not in ignore}
+    return sha256_of(payload)
+
+
+def store_raw(
+    session: Session,
+    dataset: str,
+    key: str,
+    endpoint: str,
+    payload: Any,
+    *,
+    ignore: frozenset[str] = frozenset(),
+) -> RawState:
+    """Upsert one response. Unchanged content keeps parsed_at; changed content resets it.
+
+    The payload is always stored verbatim; fields in `ignore` (account-level values that Garmin
+    repeats in every item) only do not count as a change.
+    """
+    digest = change_digest(payload, ignore)
     now = datetime.now(UTC)
     t = m.RawPayload
     current = session.execute(
         select(t.sha256, t.parsed_at).where(t.dataset == dataset, t.key == key)
     ).first()
     body: Any = null() if payload is None else payload
+    if current is not None and ignore and current.sha256 != digest:
+        # Rows stored before `ignore` existed hash the whole payload: compare the stored payload.
+        stored = session.scalar(select(t.payload).where(t.dataset == dataset, t.key == key))
+        if change_digest(stored, ignore) == digest:
+            session.execute(
+                update(t)
+                .where(t.dataset == dataset, t.key == key)
+                .values(fetched_at=now, endpoint=endpoint, sha256=digest, payload=body)
+            )
+            return RawState(changed=False, parsed=current.parsed_at is not None)
     if current is None:
         session.execute(
             insert(t).values(

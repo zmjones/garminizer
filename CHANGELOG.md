@@ -7,9 +7,19 @@ All notable changes to Garminizer are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 - Windows installer (`install.ps1`, or `install.cmd` to double-click): installs or updates the
   latest release with Docker Desktop, without git, Python or an image build.
+
+### Fixed
+- When Garmin changes an account value that it repeats in every activity of the activity list
+  (role list, profile picture), the sync no longer re-downloads every activity's details. That
+  run took about two hours and blocked the hourly sync, so new weigh-ins did not arrive.
+- After the computer wakes from sleep, the worker now runs each missed job once right away.
+  Before, it skipped them until their next slot: up to an hour for new weigh-ins, a day for the
+  nightly backup.
 
 ## [0.1.0] - 2026-11-16
 
@@ -44,4 +54,5 @@ First public release.
   password-protected access from your network.
 - Demo stack with two years of a synthetic athlete, no Garmin account needed.
 
+[0.2.0]: https://github.com/wintermute422/garminizer/releases/tag/v0.2.0
 [0.1.0]: https://github.com/wintermute422/garminizer/releases/tag/v0.1.0

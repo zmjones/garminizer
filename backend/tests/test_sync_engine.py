@@ -25,7 +25,7 @@ from garminizer.config import Settings
 from garminizer.db import SCHEMA, Base, migrate
 from garminizer.garmin import auth
 from garminizer.garmin.client import GarminClient
-from garminizer.sync import engine, private_values, service, verify
+from garminizer.sync import engine, private_values, service, store, verify
 from garminizer.sync.datasets import DAILY, DATASETS, DETAIL, RANGE, STATIC
 from garminizer.sync.parsers.common import ParseContext
 from tests.conftest import create_fresh_database
@@ -159,6 +159,39 @@ def test_quick_sync_fetches_only_activities_and_weigh_ins(
     again = engine.quick(sf, client_for(fake), TODAY, settings=settings)
     assert again.status == "ok"
     assert counts(sf)["activity"] == 3  # idempotent
+
+
+def test_account_fields_in_the_activity_list_do_not_trigger_a_full_refetch(
+    sf: sessionmaker[Session], settings: Settings
+) -> None:
+    fake = FakeGarmin(n_activities=60, last_activity_day=TODAY)
+    roles = [f"ROLE_{i}" for i in range(8)]
+    for a in fake.activities:
+        a.update(userRoles=roles, userPro=False, ownerProfileImageUrlSmall="https://img.invalid/a")
+    assert engine.incremental(sf, client_for(fake), TODAY, settings=settings).status == "ok"
+    with sf.begin() as s:  # rows written before the fix hashed the whole payload
+        for raw in s.scalars(select(m.RawPayload).where(m.RawPayload.dataset == "activity")):
+            raw.sha256 = store.sha256_of(raw.payload)
+
+    for a in fake.activities:  # Garmin: same roles in another order, a new profile picture
+        a.update(userRoles=roles[::-1], ownerProfileImageUrlSmall="https://img.invalid/b")
+    fake.calls.clear()
+    summary = engine.incremental(sf, client_for(fake), TODAY, settings=settings)
+    assert summary.status == "ok"
+    pages = [args for name, args in fake.calls if name == "get_activities"]
+    details = [name for name, _ in fake.calls if name in {d.method for d in DETAIL}]
+    assert (len(pages), details) == (1, [])
+    with sf() as s:
+        stored = s.scalars(select(m.RawPayload.payload).where(m.RawPayload.dataset == "activity"))
+        assert {p["ownerProfileImageUrlSmall"] for p in stored} == {"https://img.invalid/b"}
+
+    fake.calls.clear()  # a real edit of a recent activity is still picked up
+    fake.activities[0]["activityName"] = "Renamed"
+    engine.incremental(sf, client_for(fake), TODAY, settings=settings)
+    assert {name for name, _ in fake.calls} >= {d.method for d in DETAIL}
+    with sf() as s:
+        renamed = s.get(m.Activity, fake.activities[0]["activityId"])
+        assert renamed is not None and renamed.name == "Renamed"
 
 
 def test_registry_tables_list_what_each_parser_writes(
