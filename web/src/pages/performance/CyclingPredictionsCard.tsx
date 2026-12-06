@@ -3,7 +3,7 @@ import { clsx } from "clsx";
 import { useMemo, useState } from "react";
 import { api, type Schemas } from "@/api/client";
 import { Chart, type ChartOption } from "@/components/Chart";
-import { Card, Delta, EmptyState, QueryState, Segmented } from "@/components/ui";
+import { Card, Delta, EmptyState, LegendItem, QueryState, Segmented } from "@/components/ui";
 import {
   axisTooltip,
   dayX,
@@ -19,6 +19,7 @@ import {
 import { DASH, fmtDate, fmtDelta, fmtNumber } from "@/lib/format";
 import { useMode } from "@/lib/preferences";
 import { sportColor } from "@/lib/sports";
+import { CHROME } from "@/lib/tokens";
 import { firstLast } from "./util";
 
 type Point = Schemas["PowerProgressionPoint"];
@@ -39,6 +40,21 @@ function predictW(p: Point, durationS: number | null): number | null {
   if (durationS === 1200 && p.pred_1200s_w != null) return p.pred_1200s_w;
   if (p.cp_w === null || p.w_prime_kj === null) return null;
   return Math.round((p.cp_w + (p.w_prime_kj * 1000) / durationS) * 10) / 10;
+}
+
+function observedW(p: Point, durationS: number | null): number | null {
+  if (durationS === 60) return p.p60_w;
+  if (durationS === 300) return p.p300_w;
+  if (durationS === 1200) return p.p1200_w;
+  return p.p3600_w;
+}
+
+function observedValue(p: Point, durationS: number | null, unit: PowerUnit): number | null {
+  const w = observedW(p, durationS);
+  if (w === null) return null;
+  if (unit === "watts") return w;
+  if (p.weight_kg === null || p.weight_kg <= 0) return null;
+  return Math.round((w / p.weight_kg) * 100) / 100;
 }
 
 function predictValue(p: Point, durationS: number | null, unit: PowerUnit): number | null {
@@ -150,8 +166,12 @@ export function CyclingPredictionsCard({
   const seriesPoints = useMemo(
     () =>
       points
-        .map((p) => ({ p, val: predictValue(p, target.durationS, activeUnit) }))
-        .filter((x): x is { p: Point; val: number } => x.val !== null),
+        .map((p) => ({
+          p,
+          val: predictValue(p, target.durationS, activeUnit),
+          obs: observedValue(p, target.durationS, activeUnit),
+        }))
+        .filter((x): x is { p: Point; val: number; obs: number | null } => x.val !== null),
     [points, target.durationS, activeUnit],
   );
 
@@ -160,9 +180,13 @@ export function CyclingPredictionsCard({
     [seriesPoints],
   );
 
+  const obsLabel =
+    target.durationS === null ? "Observed 60m best" : `Observed ${target.label} best`;
+
   const option = useMemo<ChartOption>(() => {
     if (seriesPoints.length === 0) return {};
-    const vals = seriesPoints.map((x) => x.val);
+    const c = CHROME[mode];
+    const vals = seriesPoints.flatMap((x) => (x.obs !== null ? [x.val, x.obs] : [x.val]));
     const lo = Math.min(...vals);
     const hi = Math.max(...vals);
     const pad = Math.max((hi - lo) * 0.1, activeUnit === "wkg" ? 0.15 : 10);
@@ -176,12 +200,19 @@ export function CyclingPredictionsCard({
         const item = seriesPoints[i];
         if (!item) return "";
         const w = predictW(item.p, target.durationS);
+        const obsW = observedW(item.p, target.durationS);
         const wkg =
           w !== null && item.p.weight_kg && item.p.weight_kg > 0 ? w / item.p.weight_kg : null;
         return (
           tooltipTitle(fmtDate(item.p.day)) +
-          tooltipRow(color, `${target.label} est.`, w !== null ? `${fmtNumber(w, 0)} W` : DASH) +
-          (wkg !== null ? tooltipRow("transparent", "W/kg", `${fmtNumber(wkg, 2)} W/kg`) : "")
+          tooltipRow(
+            color,
+            `${target.label} est.`,
+            w !== null
+              ? `${fmtNumber(w, 0)} W${wkg !== null ? ` (${fmtNumber(wkg, 2)} W/kg)` : ""}`
+              : DASH,
+          ) +
+          (obsW !== null ? tooltipRow(c.muted, obsLabel, `${fmtNumber(obsW, 0)} W`) : "")
         );
       }),
       xAxis: timeXAxis(),
@@ -204,9 +235,18 @@ export function CyclingPredictionsCard({
               }
             : {}),
         },
+        {
+          ...line(
+            obsLabel,
+            seriesPoints.map((x) => [dayX(x.p.day), x.obs]),
+            c.muted,
+            { dashed: true, z: 1 },
+          ),
+          connectNulls: true,
+        },
       ],
     };
-  }, [seriesPoints, target, color, activeUnit, digits, unitSuffix, periodBest, mode]);
+  }, [seriesPoints, target, obsLabel, color, activeUnit, digits, unitSuffix, periodBest, mode]);
 
   return (
     <Card
@@ -264,11 +304,15 @@ export function CyclingPredictionsCard({
               ))}
             </div>
             <div className="min-w-0 lg:col-span-3">
+              <div className="mb-1 flex flex-wrap gap-x-4 gap-y-1">
+                <LegendItem shape="line" color={color} label={`${target.label} modeled`} />
+                <LegendItem shape="line" color={CHROME[mode].muted} label={`${obsLabel} (90d)`} />
+              </div>
               <Chart
                 option={option}
                 zoom
-                height={248}
-                ariaLabel={`Predicted ${target.label} cycling power over time`}
+                height={232}
+                ariaLabel={`Predicted vs observed ${target.label} cycling power over time`}
               />
             </div>
           </div>

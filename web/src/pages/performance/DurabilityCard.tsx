@@ -108,9 +108,34 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
     };
   }, [points, dur, mode]);
 
+  const is5 = dur === "300";
+  const durLabel = is5 ? "5-min" : "20-min";
   const latest = [...points]
     .reverse()
-    .find((p) => p.after_1500kj_300s_w !== null || p.after_2000kj_300s_w !== null);
+    .find((p) =>
+      is5
+        ? p.after_1500kj_300s_w !== null || p.after_2000kj_300s_w !== null
+        : p.after_1500kj_1200s_w !== null || p.after_2000kj_1200s_w !== null,
+    );
+  const freshVals = points
+    .map((p) => (is5 ? p.fresh_300s_w : p.fresh_1200s_w))
+    .filter((v): v is number => v !== null);
+  const periodFreshBest = freshVals.length ? Math.max(...freshVals) : null;
+  const freshLatest = latest ? (is5 ? latest.fresh_300s_w : latest.fresh_1200s_w) : null;
+  const f15Latest = latest
+    ? is5
+      ? latest.after_1500kj_300s_w
+      : latest.after_1500kj_1200s_w
+    : null;
+  const f20Latest = latest
+    ? is5
+      ? latest.after_2000kj_300s_w
+      : latest.after_2000kj_1200s_w
+    : null;
+  const ret15 =
+    f15Latest !== null && freshLatest && freshLatest > 0 ? (f15Latest / freshLatest) * 100 : null;
+  const ret20 =
+    f20Latest !== null && freshLatest && freshLatest > 0 ? (f20Latest / freshLatest) * 100 : null;
   const cat = CATEGORICAL[mode];
   const c = CHROME[mode];
 
@@ -147,33 +172,36 @@ export function DurabilityCard({ start, end }: { start: string; end: string }) {
             {latest && (
               <div className="mb-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 <div className="rounded-control bg-surface-2 px-3 py-2">
-                  <p className="text-xs text-ink-3">Fresh 5-min best</p>
+                  <p className="text-xs text-ink-3">Fresh {durLabel} (latest 90d)</p>
                   <p className="text-base font-semibold text-ink tabular">
-                    {latest.fresh_300s_w != null ? `${fmtNumber(latest.fresh_300s_w)} W` : DASH}
+                    {freshLatest != null ? `${fmtNumber(freshLatest)} W` : DASH}
+                    {periodFreshBest != null &&
+                      freshLatest != null &&
+                      periodFreshBest > freshLatest + 0.5 && (
+                        <span className="ml-1.5 text-xs font-normal text-ink-3">
+                          range best {fmtNumber(periodFreshBest)} W
+                        </span>
+                      )}
                   </p>
                 </div>
                 <div className="rounded-control bg-surface-2 px-3 py-2">
-                  <p className="text-xs text-ink-3">5-min after 1,500 kJ</p>
+                  <p className="text-xs text-ink-3">{durLabel} after 1,500 kJ (latest 90d)</p>
                   <p className="text-base font-semibold text-ink tabular">
-                    {latest.after_1500kj_300s_w != null
-                      ? `${fmtNumber(latest.after_1500kj_300s_w)} W`
-                      : DASH}
-                    {latest.retention_1500kj_pct != null && (
+                    {f15Latest != null ? `${fmtNumber(f15Latest)} W` : DASH}
+                    {ret15 != null && (
                       <span className="ml-1.5 text-xs font-normal text-ink-3">
-                        ({fmtPercent(latest.retention_1500kj_pct)})
+                        ({fmtPercent(ret15)})
                       </span>
                     )}
                   </p>
                 </div>
                 <div className="rounded-control bg-surface-2 px-3 py-2">
-                  <p className="text-xs text-ink-3">5-min after 2,000 kJ</p>
+                  <p className="text-xs text-ink-3">{durLabel} after 2,000 kJ (latest 90d)</p>
                   <p className="text-base font-semibold text-ink tabular">
-                    {latest.after_2000kj_300s_w != null
-                      ? `${fmtNumber(latest.after_2000kj_300s_w)} W`
-                      : DASH}
-                    {latest.retention_2000kj_pct != null && (
+                    {f20Latest != null ? `${fmtNumber(f20Latest)} W` : DASH}
+                    {ret20 != null && (
                       <span className="ml-1.5 text-xs font-normal text-ink-3">
-                        ({fmtPercent(latest.retention_2000kj_pct)})
+                        ({fmtPercent(ret20)})
                       </span>
                     )}
                   </p>
