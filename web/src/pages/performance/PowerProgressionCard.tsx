@@ -19,9 +19,10 @@ import { CATEGORICAL, CHROME } from "@/lib/tokens";
 import { firstLast } from "./util";
 
 type Point = Schemas["PowerProgressionPoint"];
-type WindowDays = 42 | 90 | 180;
 type PowerUnit = "watts" | "wkg";
 type SeriesKey = "cp" | "p1200" | "p300" | "p60" | "p5";
+
+const ROLLING_WINDOW_DAYS = 90;
 
 const SERIES_META: {
   key: SeriesKey;
@@ -44,7 +45,6 @@ function metricVal(p: Point, m: (typeof SERIES_META)[number], unit: PowerUnit): 
 
 export function PowerProgressionCard({ start, end }: { start: string; end: string }) {
   const mode = useMode();
-  const [windowDays, setWindowDays] = useState<WindowDays>(90);
   const [unit, setUnit] = useState<PowerUnit>("watts");
   const [enabled, setEnabled] = useState<Record<SeriesKey, boolean>>({
     cp: true,
@@ -63,7 +63,7 @@ export function PowerProgressionCard({ start, end }: { start: string; end: strin
           start,
           end,
           sport: "ride",
-          window_days: windowDays,
+          window_days: ROLLING_WINDOW_DAYS,
           step: "month",
         },
       },
@@ -111,7 +111,7 @@ export function PowerProgressionCard({ start, end }: { start: string; end: strin
           .filter(Boolean)
           .join(" · ");
         return (
-          tooltipTitle(`${fmtDate(pt.day)} (${windowDays}d window)`) +
+          tooltipTitle(`${fmtDate(pt.day)} (${ROLLING_WINDOW_DAYS}d rolling)`) +
           rows +
           `<div style="color:${c.muted};font-size:11px;margin-top:4px">${extra}</div>`
         );
@@ -128,7 +128,7 @@ export function PowerProgressionCard({ start, end }: { start: string; end: strin
         smooth: 0.15,
       })),
     };
-  }, [points, activeSeries, activeUnit, digits, unitSuffix, mode, windowDays]);
+  }, [points, activeSeries, activeUnit, digits, unitSuffix, mode]);
 
   const toggle = (key: SeriesKey) => {
     setEnabled((prev) => {
@@ -145,35 +145,22 @@ export function PowerProgressionCard({ start, end }: { start: string; end: strin
     <Card
       className="lg:col-span-2"
       title="Power progression over time"
-      subtitle={`Rolling ${windowDays}-day best power & Critical Power across the selected range${
+      subtitle={`90-day rolling best power & Critical Power across the selected range${
         activeUnit === "wkg" ? " · using historical body weight" : ""
       }`}
       actions={
-        <div className="flex flex-wrap items-center gap-2">
+        hasWeight ? (
           <Segmented
             size="sm"
-            label="Rolling window"
-            value={String(windowDays)}
-            onChange={(v) => setWindowDays(Number(v) as WindowDays)}
+            label="Power units"
+            value={activeUnit}
+            onChange={(v) => setUnit(v as PowerUnit)}
             options={[
-              { value: "42", label: "42 d" },
-              { value: "90", label: "90 d" },
-              { value: "180", label: "180 d" },
+              { value: "watts", label: "W" },
+              { value: "wkg", label: "W/kg" },
             ]}
           />
-          {hasWeight && (
-            <Segmented
-              size="sm"
-              label="Power units"
-              value={activeUnit}
-              onChange={(v) => setUnit(v as PowerUnit)}
-              options={[
-                { value: "watts", label: "W" },
-                { value: "wkg", label: "W/kg" },
-              ]}
-            />
-          )}
-        </div>
+        ) : undefined
       }
     >
       <QueryState
