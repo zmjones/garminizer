@@ -63,8 +63,11 @@ export default function TrackPage() {
       tooltip: axisTooltip((params) => {
         const first = params[0];
         if (!first || first.axisValue == null) return "";
+        const raw = first.axisValue;
+        const iso =
+          typeof raw === "number" ? new Date(raw).toISOString().slice(0, 10) : String(raw);
         return (
-          tooltipTitle(fmtDate(String(first.axisValue))) +
+          tooltipTitle(fmtDate(iso)) +
           params
             .map((p) => {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
@@ -379,7 +382,7 @@ export default function TrackPage() {
               </div>
             </Card>
 
-            <TrackNotesCard start={start} end={end} />
+            <TrackNotesCard />
           </>
         )}
       </QueryState>
@@ -387,7 +390,7 @@ export default function TrackPage() {
   );
 }
 
-function TrackNotesCard({ start, end }: { start: string; end: string }) {
+function TrackNotesCard() {
   const qc = useQueryClient();
   const [cat, setCat] = useState<"all" | "cycling" | "lifting">("all");
   const [search, setSearch] = useState("");
@@ -400,11 +403,9 @@ function TrackNotesCard({ start, end }: { start: string; end: string }) {
   const q = api.useQuery("get", "/api/notes", {
     params: {
       query: {
-        start,
-        end,
         category: cat === "all" ? undefined : cat,
         q: search.trim() || undefined,
-        limit: 40,
+        limit: 50,
       },
     },
   });

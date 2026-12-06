@@ -16,7 +16,21 @@ from garminizer.api.schemas import Model
 
 router = APIRouter(prefix="/api/track", tags=["track"])
 
-TRACK_NAME_REGEX = r"(tnr|keirin|kierin|omnium|velodrome|track|trackies)"
+TRACK_NAME_REGEX = r"(tnr|keirin|kierin|omnium|velodrome|pursuit|match sprint)"
+# San Diego Velodrome (Balboa Park) GPS bounding box
+VELODROME_GPS_SQL = (
+    "(a.start_lat BETWEEN 32.734 AND 32.740 AND a.start_lon BETWEEN -117.144 AND -117.137)"
+)
+TRACK_GEAR_SQL = (
+    "EXISTS (SELECT 1 FROM garmin.activity_gear ag "
+    "JOIN garmin.gear g ON g.uuid = ag.gear_uuid "
+    "WHERE ag.activity_id = a.activity_id "
+    "AND COALESCE(g.display_name, '') ~* '(track|bxt|velodrome)')"
+)
+TRACK_SESSION_SQL = (
+    f"({TRACK_GEAR_SQL} OR {VELODROME_GPS_SQL} "
+    f"OR COALESCE(a.strava_name, a.name, '') ~* '{TRACK_NAME_REGEX}')"
+)
 
 
 class TrackProgressionPoint(Model):
@@ -71,12 +85,9 @@ class TrackSummary(Model):
 
 def _scope_sql(scope: Literal["races", "track", "all"]) -> str:
     if scope == "track":
-        return f"AND COALESCE(a.strava_name, a.name, '') ~* '{TRACK_NAME_REGEX}'"
+        return f"AND {TRACK_SESSION_SQL}"
     if scope == "races":
-        return (
-            f"AND (a.strava_workout_type = 11 "
-            f"OR COALESCE(a.strava_name, a.name, '') ~* '{TRACK_NAME_REGEX}')"
-        )
+        return f"AND (a.strava_workout_type = 11 OR {TRACK_SESSION_SQL})"
     return ""
 
 
