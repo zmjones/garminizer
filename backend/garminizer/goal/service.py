@@ -639,6 +639,20 @@ def day_energy(
     return en.baseline, en.training, en.burn
 
 
+def range_energy(
+    session: Session, start: date, end: date, *, clock: AthleteClock
+) -> dict[date, tuple[float | None, float, float | None]]:
+    """Batch (baseline, training, burn) kcal for every day in ``[start, end]`` in one load."""
+    data = _load(session, clock, get_settings(session), start, end)
+    out: dict[date, tuple[float | None, float, float | None]] = {}
+    cur = start
+    while cur <= end:
+        en = _energy(data, cur)
+        out[cur] = (en.baseline, en.training, en.burn)
+        cur += timedelta(days=1)
+    return out
+
+
 def checkpoint_days(settings: GoalSettings) -> list[date]:
     return g.checkpoint_days(_plan(settings))
 
@@ -654,6 +668,7 @@ __all__ = [
     "get_settings",
     "patch_settings",
     "profile",
+    "range_energy",
     "set_checkpoint",
     "set_settings",
     "view",

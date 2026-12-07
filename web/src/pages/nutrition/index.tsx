@@ -73,7 +73,7 @@ function intakeOption(points: Point[], s: Summary, mode: Mode, ext: Extent): Cha
         ...(s.targets.kcal ? { markLine: refLine(s.targets.kcal, "Target", mode) } : {}),
       },
       line(
-        "Garmin burn",
+        "Total burn",
         points.map((p) => dayPoint(p.day, p.total_kcal)),
         c.burn,
       ),

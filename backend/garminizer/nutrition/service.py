@@ -563,15 +563,29 @@ ORDER BY day
 """
 
 
-def daily_series(session: Session, start: date, end: date) -> list[NutritionDailyPoint]:
-    """Per day: logged intake and macros, Garmin burn and balance (days with any data)."""
+def daily_series(
+    session: Session, start: date, end: date, *, clock: AthleteClock | None = None
+) -> list[NutritionDailyPoint]:
+    """Per day: logged intake and macros, computed burn (or Garmin fallback) and balance."""
     result = session.execute(text(DAILY_SQL), {"start": start, "end": end}).mappings()
-    return [
-        NutritionDailyPoint.model_validate(
-            {k: (_r(v) if isinstance(v, float) else v) for k, v in r.items()}
-        )
-        for r in result
-    ]
+    energy_by_day = (
+        goal_service.range_energy(session, start, end, clock=clock) if clock is not None else {}
+    )
+    out: list[NutritionDailyPoint] = []
+    for r in result:
+        row: dict[str, Any] = {k: (_r(v) if isinstance(v, float) else v) for k, v in r.items()}
+        day_val = row["day"]
+        if day_val in energy_by_day:
+            _, _, burn = energy_by_day[day_val]
+            if burn is not None:
+                row["total_kcal"] = _r(burn)
+                row["balance_kcal"] = (
+                    round(float(row["intake_kcal"]) - burn, 1)
+                    if row["intake_kcal"] is not None
+                    else None
+                )
+        out.append(NutritionDailyPoint.model_validate(row))
+    return out
 
 
 def _macro_split(points: Sequence[NutritionDailyPoint]) -> NutritionMacroSplit:
@@ -650,7 +664,7 @@ def _weeks(
 def summary(session: Session, start: date, end: date, *, clock: AthleteClock) -> NutritionSummary:
     """Averages per logged day, macro split, protein per kg, targets and weekly averages."""
     tz = clock.zone
-    points = daily_series(session, start, end)
+    points = daily_series(session, start, end, clock=clock)
     logged = [p for p in points if p.meals]
     weight = weight_on(session, end, tz)
     avg_protein = _mean(p.protein_g for p in logged)

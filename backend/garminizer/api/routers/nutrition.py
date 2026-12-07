@@ -55,12 +55,14 @@ NutritionRangeDep = Annotated[DateRange, Depends(nutrition_range)]
 
 
 @router.get("/daily", response_model=list[NutritionDailyPoint])
-def daily(session: SessionDep, rng: NutritionRangeDep) -> list[NutritionDailyPoint]:
-    """Per day: intake (kcal, macros, fibre), Garmin total/active burn, balance, meal count.
+def daily(
+    session: SessionDep, rng: NutritionRangeDep, clock: ClockDep
+) -> list[NutritionDailyPoint]:
+    """Per day: intake (kcal, macros, fibre), total/active burn, balance, meal count.
 
     Only days with logged meals or Garmin calories are listed.
     """
-    return service.daily_series(session, rng.start, rng.end)
+    return service.daily_series(session, rng.start, rng.end, clock=clock)
 
 
 @router.get("/summary", response_model=NutritionSummary)
